@@ -1,0 +1,67 @@
+#!/usr/bin/env node
+import os from 'node:os';
+import path from 'node:path';
+import { parseArgs } from 'node:util';
+
+const HELP = `Usage: minutes [folder]        open the app on a folder (default: this one); /scan scans it
+       minutes scan [folder]   scan and write the reports, without opening the app
+       minutes demo            the app on made-up sample data
+
+The model is local (qwen2.5-coder 7B through Ollama). No code leaves this computer.
+Results are saved in <folder>/.harness/`;
+
+async function main() {
+  const { values, positionals } = parseArgs({ allowPositionals: true, options: { name: { type: 'string' }, help: { type: 'boolean', short: 'h' } } });
+  if (values.help) return console.log(HELP);
+  const [first = '.', second] = positionals;
+  const { runTui } = await import('../src/tui.js');
+
+  if (first === 'demo') {
+    const { demo, demoFiles } = await import('../src/demo.js');
+    const contents = demoFiles();
+    const { demoCode } = await import('../src/code-review.js');
+    const { buildGraph } = await import('../src/graph.js');
+    const { memoryArtifacts } = await import('../src/artifacts.js');
+    return runTui({ ...demo, artifacts: memoryArtifacts(), buildGraph: () => buildGraph(Object.keys(demoCode.graphSources), (f) => demoCode.graphSources[f]), files: Object.keys(contents).sort(), readFile: (file) => contents[file], codeResults: {} });
+  }
+
+  const headless = first === 'scan';
+  const { clean } = await import('../src/text.js');
+  const dir = (headless ? second : first) ?? '.';
+  const { openScreenData } = await import('../src/screen.js');
+  const { data, repo, persist, persistCode, persistModel } = openScreenData(dir, { needModel: false });
+  // A home folder or the disk root is rarely meant: it would read far more than one project.
+  const tooBroad = repo.root === os.homedir() || repo.root === path.parse(repo.root).root;
+
+  if (headless) {
+    if (tooBroad) throw new Error('that is your whole home folder or disk; name a project folder');
+    const { scan } = await import('../src/scan.js');
+    const { writeReports } = await import('../src/artifacts.js');
+    const result = scan(data, repo.list(), repo.readLines);
+    const { runPipeline } = await import('../src/pipeline.js');
+    const { ask, MODEL } = await import('../src/local.js');
+    let latest = result.data;
+    const save = () => { persistModel(latest); persist(latest); persistCode(latest); };
+    save();
+    console.log(`Rules: ${result.scanned} file(s), ${result.found} finding(s).`);
+    const stats = await runPipeline({ ask, model: MODEL, files: repo.list(), readLines: repo.readLines, current: () => latest, apply: (next) => { latest = next; save(); }, onStep: (s) => console.error(clean(`  step ${s.stage}/6 ${s.pass} ${s.total ? `${s.n}/${s.total} ${s.file} ` : ''}· ${s.doing}`)), onEvent: (e) => e.type === 'step' && console.error(clean(e.text)) });
+    writeReports(latest);
+    console.log(`Model: ${stats.files} file(s), ${stats.rounds} round(s). Threats kept ${stats.threat.kept}/${stats.threat.proposed}, review findings kept ${stats.review.kept}/${stats.review.proposed}. Reports are in .harness/artifacts.`);
+    return;
+  }
+
+  const { createLocalChat, explain, ask, LABEL, MODEL } = await import('../src/local.js');
+  let live = data;
+  const chat = createLocalChat({ repo, getData: () => live });
+  return runTui(data, {
+    onChange: persist, onCodeChange: persistCode, onModelChange: persistModel, chat, modelName: LABEL, session: values.name ?? repo.name,
+    onData: (next) => { live = next; },
+    scanner: { files: () => repo.list(), readLines: repo.readLines, explain, ask, model: MODEL, blocked: tooBroad ? 'This is your whole home folder or disk. Start minutes inside a project to scan it.' : '' },
+  });
+}
+
+main().catch(async (err) => {
+  const { clean } = await import('../src/text.js');
+  console.error('minutes: ' + String(err.message).split('\n').map(clean).join('\n'));
+  process.exitCode = 1;
+});

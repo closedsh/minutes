@@ -1,0 +1,67 @@
+// Read-only access to the repository under review. Every path goes through resolveInside.
+import fs from 'node:fs';
+import path from 'node:path';
+import { configDir } from './settings.js';
+
+const SKIP_DIRS = new Set(['.git', '.harness', 'node_modules', 'vendor', 'dist', 'build', '.venv', 'venv', '__pycache__', '.aws', '.ssh']);
+const SECRET = /^(\.env(\..*)?|\.npmrc|\.netrc|\.pypirc|id_(rsa|dsa|ecdsa|ed25519).*|.*\.(pem|key|p12|pfx|keystore|tfstate)|.*(credential|secret)s?\.(json|ya?ml|toml|ini|txt))$/i;
+const MAX_BYTES = 200_000;
+
+export function openRepo(dir) {
+  const root = fs.realpathSync(dir);
+
+  function resolveInside(rel) {
+    let real;
+    try { real = fs.realpathSync(path.resolve(root, rel)); } // follows symlinks before checking
+    catch { throw new Error('no such file'); }
+    const r = path.relative(root, real);
+    if (r === '..' || r.startsWith('..' + path.sep) || path.isAbsolute(r)) throw new Error('path is outside the repository');
+    // If you review your home folder, the saved API key must still stay private.
+    let own;
+    try { own = fs.realpathSync(configDir()); } catch { /* no settings saved yet */ }
+    if (own && (real === own || real.startsWith(own + path.sep))) throw new Error('path is excluded from review');
+    const parts = r.split(path.sep);
+    if (parts.some((p) => SKIP_DIRS.has(p)) || SECRET.test(parts.at(-1))) throw new Error('path is excluded from review');
+    return real;
+  }
+
+  function list(limit = 2000) {
+    const out = [];
+    const walk = (dirAbs) => {
+      for (const e of fs.readdirSync(dirAbs, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+        if (out.length >= limit) return;
+        const abs = path.join(dirAbs, e.name);
+        if (e.isDirectory()) { if (!SKIP_DIRS.has(e.name)) walk(abs); }
+        else if (e.isFile() && !SECRET.test(e.name)) out.push(path.relative(root, abs));
+      }
+    };
+    walk(root);
+    return out;
+  }
+
+  function readLines(rel) {
+    const abs = resolveInside(rel);
+    const stat = fs.statSync(abs);
+    if (!stat.isFile()) throw new Error('not a file');
+    if (stat.size > MAX_BYTES) throw new Error(`file is larger than ${MAX_BYTES} bytes`);
+    const text = fs.readFileSync(abs, 'utf8');
+    if (text.includes('\0')) throw new Error('binary file');
+    return text.split(/\r?\n/);
+  }
+
+  // Plain substring search: a model-written regular expression could hang the process.
+  function search(needle, limit = 100) {
+    const hits = [];
+    for (const file of list()) {
+      let lines;
+      try { lines = readLines(file); } catch { continue; }
+      for (let i = 0; i < lines.length && hits.length < limit; i++) {
+        if (lines[i].includes(needle)) hits.push(`${file}:${i + 1}: ${lines[i].trim().slice(0, 200)}`);
+      }
+      if (hits.length >= limit) break;
+    }
+    return hits;
+  }
+
+  return { root, name: path.basename(root), list, readLines, search };
+}

@@ -1,0 +1,216 @@
+// The SECURE CODE REVIEW tab: findings, then files and code, then details. No terminal access here.
+import { redact } from './rules.js';
+import { createHash } from 'node:crypto';
+import { fit, wrap } from './text.js';
+import { highlight } from './highlight.js';
+
+const STATUS = { accepted: ['✓ accepted', 'green'], false_positive: ['✗ false positive', 'dim'], open: ['● open', 'amber'] };
+const SPIN = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏';
+
+export const hashOf = (lines) => createHash('sha256').update(lines.join('\n')).digest('hex');
+
+// `column` is the focus: 0 findings, 1 files, 2 code, 3 details.
+export const newCodeReview = () => ({ file: null, pick: 0, column: 0, scroll: 0, detail: 0, busy: null, note: '' });
+export const visualColumn = (focus) => [0, 1, 1, 2][focus];
+export const focusFor = (column) => [0, 1, 3][column];
+
+// Findings from reviewing the file, plus those the threat review found in it.
+// `source` is the saved object, so a decision is written back where it came from.
+const findingsOf = (data, file) => [
+  ...(data.codeResults?.[file]?.findings ?? []).map((f) => ({ ...f, file, source: f })),
+  ...(data.findings ?? []).filter((f) => f.file === file).map((f) => ({ ...f, source: f, threat: f.threatId })),
+].sort((a, b) => a.startLine - b.startLine);
+
+const SEVERITIES = ['critical', 'high', 'medium', 'low'];
+// Every finding, worst first, with where it sits.
+const everyFinding = (data) => (data.files ?? [])
+  .flatMap((name, file) => findingsOf(data, name).map((f, pick) => ({ ...f, at: { file, pick } })))
+  .sort((a, b) => SEVERITIES.indexOf(a.severity) - SEVERITIES.indexOf(b.severity));
+
+const current = (data, code) => data.files?.[code.file];
+export const codeFinding = (data, code) => findingsOf(data, current(data, code))[code.pick] ?? null;
+
+// Has the file moved on since the threat review copied this code?
+const changed = (f, lines) => !!f.code && f.code.lines.some((l, i) => redact(lines[f.code.start - 1 + i] ?? '') !== redact(l));
+
+// Scrolls so the chosen finding is near the top of the code.
+const jump = (data, code) => ({ ...code, detail: 0, scroll: Math.max(0, (codeFinding(data, code)?.startLine ?? 1) - 4) });
+
+// Start on the worst finding, not on whichever file sorts first.
+function resolve(data, code) {
+  if (code.file !== null) return code;
+  return jump(data, { ...code, ...(everyFinding(data)[0]?.at ?? { file: 0, pick: 0 }) });
+}
+
+export const selectFile = (data, code, n) => {
+  const file = Math.max(0, Math.min((data.files?.length ?? 0) - 1, n));
+  return file === code.file ? code : jump(data, { ...code, file, pick: 0, note: '' });
+};
+
+export const selectFinding = (data, code, n) => {
+  const list = everyFinding(data);
+  const found = list[Math.max(0, Math.min(list.length - 1, n))];
+  return found ? jump(data, { ...code, ...found.at, column: 0, note: '' }) : code;
+};
+
+// Opens a file, on one of its findings if a title is given.
+export function openFile(data, code, file, title) {
+  const at = (data.files ?? []).indexOf(file);
+  if (at < 0) return { ...resolve(data, code), column: 0, note: `${file} is no longer in the repository.` };
+  const pick = Math.max(0, findingsOf(data, file).findIndex((f) => f.title === title));
+  return jump(data, { ...code, file: at, pick, column: 2, note: '' });
+}
+
+// Returns the new { data, code }.
+export function codeKey(data, before, key) {
+  const code = resolve(data, before);
+  const delta = key === 'up' || key === 'k' ? -1 : key === 'down' || key === 'j' ? 1 : 0;
+  const same = (next) => ({ data, code: next });
+  if (key === 'tab' || key === 'right') return same({ ...code, column: (code.column + 1) % 4 });
+  if (key === 'left') return same({ ...code, column: (code.column + 3) % 4 });
+  if (key === 'pageup' || key === 'pagedown') return same({ ...code, scroll: Math.max(0, code.scroll + (key === 'pageup' ? -10 : 10)) });
+  if (delta && code.column === 0) {
+    const at = everyFinding(data).findIndex((f) => f.at.file === code.file && f.at.pick === code.pick);
+    // From a file without findings, the first press goes to the worst one.
+    return same(selectFinding(data, code, at < 0 ? 0 : at + delta));
+  }
+  if (delta && code.column === 1) return same(selectFile(data, code, code.file + delta));
+  if (delta && code.column === 2) return same({ ...code, scroll: Math.max(0, code.scroll + delta) });
+  if (delta) return same({ ...code, detail: Math.max(0, code.detail + delta) });
+  const finding = codeFinding(data, code);
+  if (!['a', 'f', 'u'].includes(key) || !finding) return same(code);
+  const decision = { a: 'accepted', f: 'false_positive', u: null }[key];
+  const set = (list) => list.map((x) => (x === finding.source ? { ...x, decision } : x));
+  if (finding.threat) return { data: { ...data, findings: set(data.findings) }, code };
+  const file = current(data, code);
+  const result = data.codeResults[file];
+  return { data: { ...data, codeResults: { ...data.codeResults, [file]: { ...result, findings: set(result.findings) } } }, code };
+}
+
+// The three columns: findings, files and code, details.
+export function codeColumns(data, code, widths, height, tick) {
+  Object.assign(code, resolve(data, code));
+  const files = data.files ?? [];
+  const file = current(data, code);
+  const titles = ['FINDINGS', 'FILES', 'DETAILS'];
+  if (!file) return { titles, blocks: [[[['No findings.', 'dim']]], [[['No files to review.', 'dim']]], []] };
+
+  let lines = [];
+  let problem = '';
+  try {
+    lines = data.readFile(file);
+    if (!Array.isArray(lines)) throw new Error('no code to show');
+  } catch (err) {
+    lines = [];
+    problem = err.message;
+  }
+  const result = data.codeResults?.[file];
+  const findings = findingsOf(data, file);
+  const staleFile = result && !problem && result.hash !== hashOf(lines);
+  const stale = (f) => !problem && (f.threat ? changed(f, lines) : staleFile);
+
+  // Column 1: every finding.
+  const all = everyFinding(data);
+  const left = [];
+  let from = 0;
+  all.forEach((f, i) => {
+    const on = f.at.file === code.file && f.at.pick === code.pick;
+    const target = { finding: i };
+    const mark = [on ? '▌' : ' ', 'teal', target];
+    if (on) from = left.length;
+    wrap(`${f.severity.toUpperCase()}  ${f.threat ? `[${f.threat}] ` : ''}${f.title}`, widths[0] - 3)
+      .forEach((t, n) => left.push([mark, [` ${t}`, n ? (on ? 'bold' : '') : f.severity, target]]));
+    const [label, style] = STATUS[f.decision ?? 'open'];
+    left.push([mark, [` ${f.file.split('/').at(-1)}:${f.startLine}  `, 'dim', target], [label, style, target]], []);
+  });
+  if (!all.length) left.push([['No findings yet.', 'dim']], [['Pick a file and press r.', 'dim']]);
+
+  // Column 2: the files, then the chosen file's code.
+  const rows = Math.min(files.length, Math.max(3, Math.floor(height * 0.25)));
+  const top = Math.max(0, Math.min(code.file - Math.floor(rows / 2), files.length - rows));
+  const list = files.slice(top, top + rows).map((name, n) => {
+    const i = top + n;
+    const mine = findingsOf(data, name);
+    const open = mine.filter((f) => !f.decision).length;
+    const badge = code.busy === name ? [SPIN[tick % SPIN.length], 'amber'] : !data.codeResults?.[name] && !mine.length ? ['·', 'dim'] : open ? [String(Math.min(open, 9)), 'critical'] : ['✓', 'green'];
+    // Long paths keep their end, which holds the file name.
+    const room = widths[1] - 5;
+    const shown = name.length > room ? `…${name.slice(-(room - 1))}` : name;
+    const target = { file: i };
+    return [[i === code.file ? '▌' : ' ', 'teal', target], [badge[0], badge[1], target], [` ${shown}`, i === code.file ? 'bold' : '', target]];
+  });
+  const room = Math.max(1, height - rows - 1);
+  // Clamped here because only the layout knows how long a column is.
+  code.scroll = Math.min(code.scroll, Math.max(0, lines.length - room));
+  const source = problem ? [[[problem, 'critical']]] : lines.slice(code.scroll, code.scroll + room).map((l, n) => {
+    const number = code.scroll + n + 1;
+    const hot = findings.some((f) => number >= f.startLine && number <= f.endLine && !stale(f));
+    return [[hot ? '▶' : ' ', hot ? 'hotmark' : ''], [`${String(number).padStart(4)} │ `, hot ? 'hotmark' : 'dim'], ...highlight(l.replace(/\t/g, '  '), file, hot)];
+  });
+  const rule = `── ${file} `;
+  const middle = [...list, [[rule + '─'.repeat(Math.max(0, widths[1] - [...rule].length - 2)), code.column === 2 ? 'tealBold' : 'frame']], ...source];
+
+  // Column 3: everything about the chosen finding.
+  const w = widths[2] - 2;
+  const right = [];
+  const para = (text, style = '') => right.push(...wrap(text, w).map((t) => [[t, style]]));
+  const head = (text, style = 'brand') => right.push([], [[text, style]]);
+  if (code.busy) para(`${SPIN[tick % SPIN.length]} reviewing ${code.busy}… Esc stops`, 'amber');
+  if (code.note) para(code.note, 'critical');
+  if (findings.some(stale) || staleFile) para('The file changed since this review. Press r to review it again.', 'amber');
+  const f = findings[code.pick];
+  if (f) {
+    const [label, style] = STATUS[f.decision ?? 'open'];
+    para(f.title, 'bold');
+    right.push([[` ${f.severity.toUpperCase()} `, `${f.severity}Bar`], [f.threat ? ` threat ${f.threat}${f.by === 'model' ? ' · by model' : f.rule ? ' · by rule' : ''}` : ' file review', 'purple']]);
+    para(`${file} lines ${f.startLine}-${f.endLine}`, 'blue');
+    right.push([[label, style], ['  ·  from reading code, not tested', 'dim']]);
+    head('WHY IT MATTERS');
+    para(f.why);
+    if (f.flow?.length) {
+      head('DATA FLOW');
+      f.flow.forEach((step, i) => para(`${i ? '↓ ' : '● '}${step}`, i === f.flow.length - 1 ? 'critical' : 'amber'));
+    }
+    if (f.note) {
+      head('QWEN NOTE (may be wrong)', 'purple');
+      para(f.note);
+    }
+    head('EVIDENCE', 'high');
+    para(f.evidence);
+    head('SUGGESTED FIX', 'greenBold');
+    para(f.fix, 'green');
+    for (const [sign, text, color] of [['-', f.remediation?.before, 'critical'], ['+', f.remediation?.after, 'green']]) {
+      if (text) for (const line of text.split('\n')) para(`${sign} ${line}`, color);
+    }
+    if (!result) right.push([], ...wrap('From the threat model. Press r to review the whole file.', w).map((t) => [[t, 'dim']]));
+  } else if (result) {
+    right.push([['✓ no findings', 'green']]);
+    para(result.summary, 'dim');
+  } else if (!code.busy) para('Not reviewed yet. Press r to review this file.', 'dim');
+  code.detail = Math.min(code.detail, Math.max(0, right.length - height));
+
+  return {
+    titles,
+    blocks: [left.slice(Math.max(0, Math.min(from, left.length - height))), middle, right.slice(code.detail).map((spans) => fit(spans, w + 1))],
+  };
+}
+
+export const demoCode = {
+  files: ['api/invoices.py', 'api/orders.py', 'webhooks/verify.py'],
+  contents: {
+    'api/invoices.py': ['@router.get("/invoices/{invoice_id}")', 'def get_invoice(invoice_id: int, user=Depends(current_user)):', '    inv = db.get(Invoice, invoice_id)', '    return inv'],
+    'api/orders.py': ['@router.get("/orders/search")', 'def search(q: str, user=Depends(current_user)):', '    sql = f"SELECT * FROM orders WHERE note LIKE \'%{q}%\'"', '    return db.execute(text(sql)).all()'],
+    'webhooks/verify.py': ['def verify(body: bytes, header: str):', '    mac = hmac.new(SECRET, body, sha256).hexdigest()', '    return mac == header'],
+  },
+  graphSources: {
+    'app.py': ['from api import invoices, orders', 'from webhooks import verify'],
+    'api/invoices.py': ['from db import session', 'from fastapi import APIRouter'],
+    'api/orders.py': ['from db import session', 'from sqlalchemy import text'],
+    'webhooks/verify.py': ['import hmac', 'from db import session'],
+    'db/session.py': ['from db import models'],
+    'db/models.py': ['from db import session'],
+  },
+  results: {
+    'api/orders.py': [{ title: 'Search text is formatted into SQL', severity: 'high', startLine: 3, endLine: 3, why: 'User text becomes part of the SQL statement.', flow: [], evidence: 'Line 3 builds SQL with an f-string.', fix: 'Use bound parameters.', decision: null }],
+  },
+};

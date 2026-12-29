@@ -1,0 +1,72 @@
+// Your preferences. Kept in your home folder, never in the reviewed repository,
+// so a repository cannot choose the model, the cost or where your key is sent.
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+export const SETTINGS = [
+  { key: 'model', label: 'Model', values: ['claude-opus-5-6', 'claude-sonnet-5-6', 'claude-haiku-5-5', 'claude-fable-5-2'],
+    help: 'Used by chat, model and review. Price per million tokens, in / out: Opus $4 / $20, Sonnet $2 / $10, Haiku $0.10 / $0.50 (more for long prompts), Fable $8 / $40.' },
+  { key: 'customModel', label: 'Custom model ID', type: 'text', help: 'If set, this is used instead of Model. For a gateway that names models differently. Empty to remove.' },
+  { key: 'apiUrl', label: 'API URL', type: 'text', help: 'Empty means Anthropic. Otherwise an address that speaks the Anthropic Messages API (https, or http on this computer). Your code and the key below are sent there.' },
+  { key: 'apiKey', label: 'API key', type: 'secret', help: 'Empty means ANTHROPIC_API_KEY or your ant login. A custom API URL needs a key here. Saved as plain text, readable only by you.' },
+  { key: 'effort', label: 'Thinking effort', values: ['low', 'medium', 'high', 'xhigh'], help: 'Higher thinks longer and uses more tokens.' },
+  { key: 'steps', label: 'Steps per reply', values: [10, 25, 50], help: 'How many rounds of file reading one chat reply, or one subagent, may take.' },
+  { key: 'subagents', label: 'Subagents', values: [true, false], help: 'Lets chat hand separate tasks to helpers that run side by side. Each one uses its own tokens.' },
+  { key: 'session', label: 'Session name', type: 'text', persist: false, help: 'Shown at the bottom. Lasts until you quit. /rename in Chat does the same.' },
+  { key: 'color', label: 'Colours', values: [true, false], help: 'NO_COLOR=1 turns colours off regardless.' },
+  { key: 'mouse', label: 'Mouse', values: [true, false], help: 'Off lets you select text without holding Shift.' },
+];
+
+export const DEFAULTS = { model: 'claude-opus-5-6', customModel: '', apiUrl: '', apiKey: '', effort: 'high', steps: 25, subagents: true, session: 'untitled', color: true, mouse: true };
+
+// Returns the value to store, or throws with a message for the user.
+export function checkValue(key, raw) {
+  const value = raw.trim();
+  if (key === 'session') return value.slice(0, 30) || DEFAULTS.session;
+  if (key === 'apiKey' || key === 'customModel') {
+    if (/\s/.test(value)) throw new Error('must not contain spaces');
+    return value;
+  }
+  if (key !== 'apiUrl' || !value) return value;
+  let url;
+  try { url = new URL(value); } catch { throw new Error('not a valid URL'); }
+  const local = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && local)) throw new Error('use https (http only for this computer)');
+  if (url.username || url.password) throw new Error('put the key in API key, not in the URL');
+  return value.replace(/\/+$/, '');
+}
+
+export const configDir = () => path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'), 'threat-review-harness');
+const file = () => path.join(configDir(), 'settings.json');
+
+function valid(setting, value) {
+  if (setting.persist === false) return false;
+  if (setting.values) return setting.values.includes(value);
+  try { return typeof value === 'string' && checkValue(setting.key, value) === value; } catch { return false; }
+}
+
+function saved() {
+  let data;
+  try { data = JSON.parse(fs.readFileSync(file(), 'utf8')); } catch { return {}; }
+  return Object.fromEntries(SETTINGS.filter((s) => valid(s, data?.[s.key])).map((s) => [s.key, data[s.key]]));
+}
+
+export const loadSettings = () => ({ ...DEFAULTS, ...saved() });
+
+// Writes one choice, so a one-off --model flag is never saved by accident.
+export function saveSetting(key, value) {
+  if (SETTINGS.find((s) => s.key === key)?.persist === false) return;
+  fs.mkdirSync(configDir(), { recursive: true, mode: 0o700 });
+  const tmp = `${file()}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify({ ...saved(), [key]: value }, null, 2) + '\n', { mode: 0o600, flag: 'wx' });
+  fs.renameSync(tmp, file());
+}
+
+export const modelOf = (settings) => settings.customModel || settings.model;
+
+export function show(setting, value) {
+  if (value === true || value === false) return value ? 'on' : 'off';
+  if (setting.type === 'secret') return value ? `••••${value.length > 8 ? value.slice(-4) : ''}` : 'not set';
+  return value === '' ? 'not set' : String(value);
+}

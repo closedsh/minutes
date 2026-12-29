@@ -1,0 +1,91 @@
+// A line is a list of spans: [text, style, target?]. `target` makes it clickable. Widths are in terminal cells.
+
+// Repository and model text is untrusted: strip control and direction-override characters
+// so it cannot move the cursor, rewrite the screen or visually reorder code.
+export function clean(s) {
+  return String(s ?? '').replace(/\t/g, '  ').replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2066-\u2069]/g, '�');
+}
+
+function charWidth(ch) {
+  const c = ch.codePointAt(0);
+  if ((c >= 0x300 && c <= 0x36f) || (c >= 0xfe00 && c <= 0xfe0f)) return 0;
+  const wide = (c >= 0x1100 && c <= 0x115f) || (c >= 0x2e80 && c <= 0xa4cf) || (c >= 0xac00 && c <= 0xd7a3)
+    || (c >= 0xf900 && c <= 0xfaff) || (c >= 0xfe30 && c <= 0xfe6f) || (c >= 0xff00 && c <= 0xff60)
+    || (c >= 0x1f300 && c <= 0x1faff) || (c >= 0x20000 && c <= 0x3fffd);
+  return wide ? 2 : 1;
+}
+
+export const width = (s) => [...s].reduce((n, ch) => n + charWidth(ch), 0);
+
+function cut(s, max) {
+  if (width(s) <= max) return s;
+  let out = '';
+  for (const ch of s) {
+    if (width(out + ch) > max - 1) break;
+    out += ch;
+  }
+  return max > 0 ? out + '…' : '';
+}
+
+// Clean, clip and pad a list of spans to exactly `w` cells.
+export function fit(spans, w) {
+  const out = [];
+  let left = w;
+  for (const [text, style = '', target] of spans) {
+    if (left <= 0) break;
+    const t = cut(clean(text), left);
+    out.push([t, style, target]);
+    left -= width(t);
+  }
+  if (left > 0) out.push([' '.repeat(left), out.at(-1)?.[1].startsWith('hot') ? 'hot' : '']);
+  return out;
+}
+
+// Left and right aligned parts on one line.
+export function spread(left, right, w) {
+  const rw = right.reduce((n, [t]) => n + width(clean(t)), 0);
+  return fit([...fit(left, Math.max(0, w - rw)), ...right], w);
+}
+
+export function wrap(s, w) {
+  const out = [];
+  for (const para of String(s ?? '').split('\n')) {
+    let line = '';
+    for (let word of clean(para).split(' ')) {
+      while (width(word) > w) {
+        let head = '';
+        for (const ch of word) {
+          if (width(head + ch) > w) break;
+          head += ch;
+        }
+        if (!head) break;
+        if (line) out.push(line);
+        out.push(head);
+        line = '';
+        word = word.slice(head.length);
+      }
+      if (!line) line = word;
+      else if (width(line) + 1 + width(word) <= w) line += ' ' + word;
+      else {
+        out.push(line);
+        line = word;
+      }
+    }
+    out.push(line);
+  }
+  return out;
+}
+
+const fg = (n) => `38;5;${n}`;
+const CODES = {
+  cursor: '7', dim: fg(245), bold: '1', frame: fg(61), brand: `1;${fg(213)}`, teal: fg(44), tealBold: `1;${fg(44)}`,
+  bar: `1;${fg(16)};48;5;44`, green: fg(114), greenBold: `1;${fg(114)}`, blue: fg(75), purple: fg(177), amber: fg(214),
+  critical: `1;${fg(203)}`, high: `1;${fg(208)}`, medium: `1;${fg(221)}`, low: `1;${fg(75)}`,
+  criticalBar: `1;${fg(231)};48;5;160`, highBar: `1;${fg(16)};48;5;208`, mediumBar: `1;${fg(16)};48;5;221`, lowBar: `1;${fg(16)};48;5;75`,
+  kw: fg(177), str: fg(114), num: fg(215), com: fg(245),
+  hot: '48;5;52', hotkw: `${fg(183)};48;5;52`, hotstr: `${fg(157)};48;5;52`, hotnum: `${fg(222)};48;5;52`, hotcom: `${fg(181)};48;5;52`, hotmark: `1;${fg(210)};48;5;52`,
+};
+
+export function paint(spans, color = true) {
+  return spans.map(([text, style]) => (color && CODES[style] && text ? `\x1b[${CODES[style]}m${text}\x1b[0m` : text)).join('');
+}

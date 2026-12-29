@@ -1,0 +1,518 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import Anthropic from '@anthropic-ai/sdk';
+import { openRepo } from '../src/repo.js';
+import { load, save } from '../src/store.js';
+import { clean } from '../src/text.js';
+import { render, update, initialState, click, frame } from '../src/view.js';
+import { createMouse } from '../src/mouse.js';
+import { scan } from '../src/scan.js';
+import { llmScan } from '../src/llm-scan.js';
+import { runPipeline } from '../src/pipeline.js';
+import { demo, demoFiles } from '../src/demo.js';
+import { loadSettings, saveSetting } from '../src/settings.js';
+import { fallbackParams, createClient } from '../src/ai.js';
+import { checkValue, configDir } from '../src/settings.js';
+import { editKey } from '../src/view.js';
+import { demoCode, hashOf } from '../src/code-review.js';
+import { reviewFile } from '../src/ai.js';
+import { buildGraph, mermaid } from '../src/graph.js';
+import { memoryArtifacts, artifactName, sarif, codeReport } from '../src/artifacts.js';
+import { artifactStore } from '../src/store.js';
+import { items, links, follow, formKey, newModel } from '../src/threat-model.js';
+import { mergeReview } from '../src/merge.js';
+import { StoredModel } from '../src/schema.js';
+import { remediationPlan } from '../src/artifacts.js';
+import { model, review } from '../src/commands.js';
+import { createChat } from '../src/chat.js';
+import { newChat, chatKey, chatEvent } from '../src/chat-view.js';
+import { openScreenData } from '../src/screen.js';
+
+process.env.XDG_CONFIG_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'harness-config-')); // never touch real settings
+const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'harness-'));
+
+test('repo reads stay inside the root and skip secrets', () => {
+  const root = tmp();
+  const outside = tmp();
+  fs.writeFileSync(path.join(outside, 'x.txt'), 'outside');
+  fs.writeFileSync(path.join(root, 'app.js'), 'const a = 1;');
+  fs.writeFileSync(path.join(root, '.env'), 'TOKEN=abc');
+  fs.symlinkSync(path.join(outside, 'x.txt'), path.join(root, 'link.txt'));
+  fs.symlinkSync(path.join(root, '.env'), path.join(root, 'innocent.txt'));
+  const repo = openRepo(root);
+  assert.deepEqual(repo.list(), ['app.js']);
+  assert.throws(() => repo.readLines('link.txt'), /outside/);
+  assert.throws(() => repo.readLines('../' + path.basename(outside) + '/x.txt'), /outside/);
+  assert.throws(() => repo.readLines('.env'), /excluded/);
+  assert.throws(() => repo.readLines('innocent.txt'), /excluded/);
+  assert.deepEqual(repo.search('TOKEN'), []);
+});
+
+test('store refuses a symlinked .harness', () => {
+  const root = tmp();
+  fs.symlinkSync(tmp(), path.join(root, '.harness'));
+  assert.throws(() => save(root, 'threats.json', {}), /symlink/);
+});
+
+test('terminal control characters are removed', () => {
+  assert.ok(!/[\x1b\x07\u202e]/.test(clean('a\x1b[2J\x07\u202eb')));
+});
+
+test('every screen line has the terminal width', () => {
+  for (const width of [40, 80, 100, 160]) {
+    for (const tab of ['1', '2', '3', '4', '5', '6', '7', '8']) {
+      for (const color of [false, true]) {
+        const lines = render(update(initialState(graphData()), tab), width, 30, { color });
+        assert.equal(lines.length, 30);
+        for (const line of lines) assert.equal([...line.replace(/\x1b\[[0-9;]*m/g, '')].length, width, `${width}/${tab}: ${line}`);
+      }
+    }
+  }
+});
+
+test('keys select, decide and undo', () => {
+  let state = update(initialState(demo), '2');
+  state = update(state, 'a'); // T1's finding
+  assert.equal(state.data.findings[0].decision, 'accepted');
+  assert.equal(demo.findings[0].decision, null);
+  state = update(update(state, 'down'), 'f');
+  assert.equal(state.data.findings[1].decision, 'false_positive');
+  state = update(update(state, 'down'), 'a'); // the unreviewed threat has nothing to decide
+  assert.equal(state.data.findings.filter((f) => f.decision).length, 2);
+});
+
+test('mouse clicks open tabs and pick findings', () => {
+  const state = update(initialState(demo), '2');
+  const lines = frame(state, 120, 36);
+  const at = (match) => {
+    for (const [y, line] of lines.entries()) {
+      let x = 1;
+      for (const [text, , target] of line) {
+        if (target && match(target)) return { x, y: y + 1 };
+        x += [...text].length;
+      }
+    }
+  };
+  assert.equal(click(state, at((t) => t.tab === 5), 120, 36).tab, 5);
+  assert.equal(click(state, at((t) => t.item === 1), 120, 36).tm.pos[0], 1);
+  assert.equal(click(state, at((t) => t.section === 3), 120, 36).tm.section, 3);
+  assert.equal(click(state, at((t) => t.link?.type === 'asset'), 120, 36).tm.section, 2);
+  const mouse = createMouse();
+  mouse(undefined, { sequence: '\x1b[<' });
+  for (const ch of '0;5;7') mouse(ch, {});
+  assert.deepEqual(mouse('M', {}), { click: { x: 5, y: 7 } });
+  assert.equal(mouse('q', {}), null);
+});
+
+// Runs model and review through the real SDK, with a fake network.
+test('model, review and reload work end to end without a network', async () => {
+  const root = tmp();
+  fs.writeFileSync(path.join(root, 'app.py'), 'def run(q):\n    db.execute(f"SELECT {q}")\n');
+  const answers = [
+    { boundaries: ['internet > app'], actors: [], assets: [], threats: [{ actors: [], assets: [], likelihood: 2, impact: 3, preconditions: [], id: 'T1', stride: 'Tampering', severity: 'high', title: 'SQL injection', description: 'd', files: ['app.py'] }] },
+    { summary: 'one', findings: [{ title: 'f-string SQL', severity: 'high', file: 'app.py', startLine: 2, endLine: 2, why: 'w', flow: ['q', 'execute'], evidence: 'line 2', fix: 'bind', remediation: { title: 'Bind it', before: 'a', after: 'b', effort: 'small', test: 't' } }] },
+  ];
+  const requests = [];
+  let turn = 0;
+  const fetch = async (_url, init) => {
+    requests.push(JSON.parse(init.body));
+    const first = turn++ % 2 === 0;
+    const content = first
+      ? [{ type: 'tool_use', id: `toolu_${turn}`, name: 'read_file', input: { path: 'app.py' } }]
+      : [{ type: 'text', text: JSON.stringify(answers.shift()) }];
+    return new Response(JSON.stringify({ id: `msg_${turn}`, type: 'message', role: 'assistant', model: 'm', content,
+      stop_reason: first ? 'tool_use' : 'end_turn', usage: { input_tokens: 1, output_tokens: 1 } }), { headers: { 'content-type': 'application/json' } });
+  };
+  const client = new Anthropic({ apiKey: 'test-only', fetch, maxRetries: 0 });
+  const quiet = [console.log, console.error];
+  console.log = console.error = () => {};
+  try {
+    await model(root, { model: 'claude-opus-5-6', client });
+    await review(root, { model: 'claude-opus-5-6', client });
+  } finally {
+    [console.log, console.error] = quiet;
+  }
+  assert.match(JSON.stringify(requests[1].messages.at(-1)), /SELECT/); // the tool really ran
+  const { data, persist } = openScreenData(root);
+  assert.equal(data.findings[0].code.lines[1], '    db.execute(f"SELECT {q}")');
+  persist(update(update(initialState(data), '2'), 'a').data);
+  assert.equal(load(root, 'findings.json').findings[0].decision, 'accepted');
+});
+
+test('chat typing, commands and pasted newlines', () => {
+  const chat = newChat();
+  for (const ch of 'hi q1') chatKey(chat, ch, { name: ch });
+  chatKey(chat, undefined, { name: 'paste-start' });
+  assert.equal(chatKey(chat, '\r', { name: 'return' }), null);
+  chatKey(chat, undefined, { name: 'paste-end' });
+  assert.deepEqual(chatKey(chat, '\r', { name: 'return' }), { send: 'hi q1' });
+  chat.input = '/finding is it real?';
+  assert.match(chatKey(chat, '\r', { name: 'return' }, demo.findings[0]).send, /No ownership check[\s\S]*is it real\?$/);
+  chat.busy = true;
+  assert.equal(chatKey(chat, undefined, { name: 'escape' }), 'stop');
+});
+
+test('chat streams a reply, runs tools and drops a failed turn', async () => {
+  const root = tmp();
+  fs.writeFileSync(path.join(root, 'app.py'), 'print(1)\n');
+  const sse = (content, stop_reason) => {
+    const usage = { input_tokens: 1, output_tokens: 1 };
+    const events = [{ type: 'message_start', message: { id: 'msg', type: 'message', role: 'assistant', model: 'm', content: [], stop_reason: null, usage } }];
+    content.forEach((block, index) => {
+      const tool = block.type === 'tool_use';
+      events.push({ type: 'content_block_start', index, content_block: tool ? { ...block, input: {} } : { type: 'text', text: '' } },
+        { type: 'content_block_delta', index, delta: tool ? { type: 'input_json_delta', partial_json: JSON.stringify(block.input) } : { type: 'text_delta', text: block.text } },
+        { type: 'content_block_stop', index });
+    });
+    events.push({ type: 'message_delta', delta: { stop_reason }, usage }, { type: 'message_stop' });
+    return new Response(events.map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join(''), { headers: { 'content-type': 'text/event-stream' } });
+  };
+  const replies = [
+    sse([{ type: 'tool_use', id: 'toolu_1', name: 'read_file', input: { path: 'app.py' } }], 'tool_use'),
+    sse([{ type: 'text', text: 'It prints 1.' }], 'end_turn'),
+    sse([{ type: 'text', text: 'partial' }], 'max_tokens'),
+  ];
+  const client = new Anthropic({ apiKey: 'test-only', fetch: async () => replies.shift(), maxRetries: 0 });
+  const chat = createChat({ repo: openRepo(root), model: 'claude-opus-5-6', client });
+  const view = newChat();
+  await chat.send('what does it do?', (e) => chatEvent(view, e));
+  assert.deepEqual(view.log.map((l) => l.kind), ['tool', 'result', 'assistant']);
+  assert.equal(view.log.at(-1).text, 'It prints 1.');
+  assert.match(chat.history[2].content[0].content, /print\(1\)/);
+  await assert.rejects(chat.send('more', () => {}), /stopped early/);
+  assert.equal(chat.history.length, 4);
+});
+
+test('chat is the default tab and Esc toggles to Review', () => {
+  const state = initialState(demo);
+  assert.equal(state.tab, 0);
+  assert.equal(update(state, 'escape').tab, 1);
+  assert.equal(update(update(state, '6'), 'escape').tab, 0);
+});
+
+test('Shift+Tab cycles through every tab and back to Chat', () => {
+  let state = initialState(demo);
+  const seen = [1, 2, 3, 4, 5, 6, 7, 8].map(() => (state = update(state, 'shift-tab')).tab);
+  assert.deepEqual(seen, [1, 2, 3, 4, 5, 6, 7, 0]);
+});
+
+test('settings change, save one key at a time and ignore bad values', () => {
+  let state = update(initialState(demo), '7');
+  state = update(state, 'return');
+  assert.equal(state.settings.model, 'claude-sonnet-5-6');
+  assert.equal(update(state, 'left').settings.model, 'claude-opus-5-6');
+  saveSetting('effort', 'low');
+  assert.deepEqual([loadSettings().effort, loadSettings().model], ['low', 'claude-opus-5-6']);
+  saveSetting('model', 'something-else');
+  assert.equal(loadSettings().model, 'claude-opus-5-6');
+  assert.deepEqual(fallbackParams('claude-haiku-5-5'), {});
+  assert.deepEqual(fallbackParams('claude-opus-5-6', 'https://gateway.example'), {});
+});
+
+test('API key is masked, private, unreadable by the model and never follows env to a custom URL', () => {
+  let state = update(initialState(demo), '7');
+  for (let i = 0; i < 3; i++) state = update(state, 'down');
+  state = update(state, 'return');
+  for (const ch of 'sk-secret-ABCD1234') state = editKey(state, ch, {});
+  const screen = () => render(state, 100, 30).join('\n');
+  assert.ok(!screen().includes('secret'));
+  state = editKey(state, '\r', { name: 'return' });
+  assert.equal(state.settings.apiKey, 'sk-secret-ABCD1234');
+  assert.ok(!screen().includes('secret') && screen().includes('••••1234'));
+  saveSetting('apiKey', state.settings.apiKey);
+  assert.equal(fs.statSync(path.join(configDir(), 'settings.json')).mode & 0o777, 0o600);
+  const repo = openRepo(process.env.XDG_CONFIG_HOME);
+  assert.throws(() => repo.readLines('threat-review-harness/settings.json'), /excluded/);
+  assert.throws(() => createClient({ apiUrl: 'https://gateway.example' }), /own API key/);
+  assert.equal(createClient({ apiUrl: 'https://gateway.example', apiKey: 'k' }).authToken, null);
+  assert.throws(() => checkValue('apiUrl', 'http://gateway.example'), /https/);
+  assert.equal(checkValue('apiUrl', 'http://localhost:4000/'), 'http://localhost:4000');
+  saveSetting('session', 'x');
+  assert.equal(loadSettings().session, 'untitled');
+});
+
+test('subagents run side by side and report back in order', async () => {
+  const sse = (content, stop_reason) => {
+    const usage = { input_tokens: 1, output_tokens: 1 };
+    const events = [{ type: 'message_start', message: { id: 'msg', type: 'message', role: 'assistant', model: 'm', content: [], stop_reason: null, usage } }];
+    content.forEach((block, index) => {
+      const tool = block.type === 'tool_use';
+      events.push({ type: 'content_block_start', index, content_block: tool ? { ...block, input: {} } : { type: 'text', text: '' } },
+        { type: 'content_block_delta', index, delta: tool ? { type: 'input_json_delta', partial_json: JSON.stringify(block.input) } : { type: 'text_delta', text: block.text } },
+        { type: 'content_block_stop', index });
+    });
+    events.push({ type: 'message_delta', delta: { stop_reason }, usage }, { type: 'message_stop' });
+    return new Response(events.map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join(''), { headers: { 'content-type': 'text/event-stream' } });
+  };
+  const call = (id, name) => ({ type: 'tool_use', id, name: 'run_subagent', input: { name, task: `look at ${name}` } });
+  let active = 0;
+  let most = 0;
+  const bodies = [];
+  const fetch = async (_url, init) => {
+    const body = JSON.parse(init.body);
+    bodies.push(body);
+    const first = body.messages[0].content;
+    if (first.startsWith('look at')) {
+      most = Math.max(most, ++active);
+      await new Promise((r) => setTimeout(r, 20));
+      active--;
+      return sse([{ type: 'text', text: `report on ${first.slice(8)}` }], 'end_turn');
+    }
+    return body.messages.length === 1 ? sse([call('a', 'auth'), call('b', 'sql')], 'tool_use') : sse([{ type: 'text', text: 'done' }], 'end_turn');
+  };
+  const chat = createChat({ repo: openRepo(tmp()), client: new Anthropic({ apiKey: 'test-only', fetch, maxRetries: 0 }) });
+  const view = newChat();
+  await chat.send('check both', (e) => chatEvent(view, e));
+  assert.equal(most, 2);
+  assert.deepEqual(chat.history[2].content.map((r) => r.content), ['report on auth', 'report on sql']);
+  const helper = bodies.find((b) => b.messages[0].content === 'look at auth');
+  assert.ok(!helper.tools.some((t) => t.name === 'run_subagent'));
+  assert.equal(view.log.at(-1).text, 'done');
+});
+
+test('SECURE CODE REVIEW: findings first, then files and code, then details', () => {
+  const file = 'api/orders.py';
+  const data = { ...demo, findings: [], files: demoCode.files, readFile: (f) => demoCode.contents[f], codeResults: { [file]: { summary: '', findings: demoCode.results[file], hash: hashOf(demoCode.contents[file]) } } };
+  let state = update(initialState(data), '3');
+  const screen = () => render(state, 140, 36).join('\n');
+  assert.match(screen(), /FINDINGS.*FILES.*DETAILS/);
+  assert.match(screen(), /▶ +3 │/); // starts on the worst finding
+  state = update(state, 'a');
+  assert.equal(state.data.codeResults[file].findings[0].decision, 'accepted');
+  state = update(update(state, 'tab'), 'up'); // the files
+  assert.match(screen(), /Not reviewed yet/);
+  state = update(update(state, 'left'), 'down'); // back to findings
+  assert.match(screen(), /▶ +3 │/);
+  state.data = { ...state.data, readFile: () => ['changed'] };
+  assert.match(screen(), /file changed since this review/);
+  for (const width of [40, 80, 140]) for (let column = 0; column < 4; column++) for (const line of render({ ...state, code: { ...state.code, column } }, width, 20)) assert.equal([...line].length, width);
+});
+
+test('reviewFile can be stopped', async () => {
+  const controller = new AbortController();
+  controller.abort();
+  const client = new Anthropic({ apiKey: 'test-only', maxRetries: 0, fetch: async () => { throw new Error('should not be called'); } });
+  await assert.rejects(reviewFile({ client, model: 'claude-opus-5-6', repo: openRepo(tmp()), file: 'a.py', signal: controller.signal }), /abort/i);
+});
+
+const graphData = () => {
+  const src = {
+    'src/a.ts': ["import { b } from './b.js';", "import fs from 'node:fs';", "// import x from './c'"],
+    'src/b.ts': ["export * from './c';", "const z = require('@scope/pkg/x');"],
+    'src/c/index.ts': ["await import('../a')"],
+    'py/main.py': ['from . import util', 'import os, py.util'],
+    'py/util.py': [],
+  };
+  return { ...demo, artifacts: memoryArtifacts(), buildGraph: () => buildGraph(Object.keys(src), (f) => src[f]) };
+};
+
+test('import graph resolves files, packages and cycles', () => {
+  const graph = graphData().buildGraph();
+  assert.deepEqual(graph.nodes.get('src/a.ts').imports, ['src/b.ts']);
+  assert.deepEqual(graph.nodes.get('src/b.ts').imports, ['src/c/index.ts']);
+  assert.deepEqual(graph.nodes.get('src/b.ts').external, ['@scope/pkg']);
+  assert.deepEqual(graph.nodes.get('py/main.py').imports, ['py/util.py']);
+  assert.deepEqual(graph.cycles, [['src/a.ts', 'src/b.ts', 'src/c/index.ts']]);
+  assert.match(mermaid(graph, 'py/util.py'), /n\d --> n\d/);
+});
+
+test('GRAPHS draws and exports, ARTIFACTS previews', () => {
+  let state = update(initialState(graphData()), '4');
+  const screen = () => render(state, 140, 36).join('\n');
+  assert.match(screen(), /IMPORTED BY[\s\S]*IMPORTS/);
+  state = update(state, 'e');
+  state = update(state, '5');
+  assert.match(screen(), /graph-file-[\s\S]*flowchart LR/);
+  state = update(state, 't');
+  assert.match(screen(), /# Threat model/);
+  for (const tab of ['4', '5']) for (const width of [40, 80, 140]) for (const line of render(update(state, tab), width, 24)) assert.equal([...line].length, width);
+});
+
+test('reports leave out false positives, and artifacts never overwrite or follow links', () => {
+  const data = { ...demo, findings: demo.findings.map((f, i) => (i ? f : { ...f, decision: 'false_positive' })) };
+  const out = JSON.parse(sarif(data));
+  assert.equal(out.runs[0].results.length, demo.findings.length - 1);
+  assert.match(codeReport(data), /Files reviewed: 0/);
+  const root = tmp();
+  const store = artifactStore(root, artifactName);
+  assert.notEqual(store.write('r', 'md', 'one'), store.write('r', 'md', 'two'));
+  assert.equal(store.list().length, 2);
+  fs.symlinkSync('/etc/hostname', path.join(root, '.harness', 'artifacts', 'link.md'));
+  assert.throws(() => store.read('link.md'), /symlink/);
+});
+
+test('six sections are linked, and links lead there and back', () => {
+  let state = update(initialState(demo), '2');
+  assert.deepEqual([0, 1, 2, 3].map((n) => items(state.data, n).length), [4, 3, 3, 3]);
+  assert.deepEqual(links(state.data, state.tm).map((l) => l.type), ['actor', 'asset', 'code', 'fix']);
+  assert.match(render(state, 130, 40).join('\n'), /FINDINGS \(1\)[\s\S]*No ownership check/);
+  assert.ok(!render(state, 130, 40).join('\n').includes('db.get('));
+  state = update(update(update(state, 'tab'), 'tab'), 'return'); // follow the first link, the actor
+  assert.equal(state.tm.section, 1);
+  assert.equal(update(state, 'backspace').tm.section, 0);
+  for (const key of ['[', ']']) assert.ok(update(state, key).tm.section !== 1);
+  for (let section = 0; section < 4; section++) {
+    for (const width of [40, 80, 130]) for (const line of render({ ...state, tm: { ...newModel(), section } }, width, 30)) assert.equal([...line].length, width, `${section}/${width}`);
+  }
+});
+
+test('fix status, export plan, and re-review only confirms what it can', () => {
+  let state = update(initialState(demo), '2');
+  state = { ...state, tm: { ...state.tm, section: 3 } };
+  state = update(update(state, 's'), 's'); // to do → doing → done
+  const done = state.data.findings.find((f) => f.fixStatus === 'done');
+  assert.match(remediationPlan(state.data), /Status: done/);
+  assert.equal(update(state, 'x').pending.type, 'export');
+  assert.equal(update(state, 'p').pending.text, done.remediation.after);
+  const read = () => ['x'];
+  const gone = mergeReview(state.data, done.threatId, { summary: '', findings: [] }, read);
+  assert.ok(gone.findings.find((f) => f.title === done.title).confirmed);
+  const same = mergeReview(state.data, done.threatId, { summary: '', findings: [done] }, read).findings.find((f) => f.title === done.title);
+  assert.deepEqual([same.fixStatus, same.reopened], ['todo', true]);
+  const reworded = mergeReview(state.data, done.threatId, { summary: '', findings: [{ ...done, title: 'other words' }] }, read);
+  assert.ok(!reworded.findings.some((f) => f.confirmed));
+});
+
+test('typing a new threat validates it, and old saved models still load', () => {
+  let { data, model: m } = { data: demo, model: update(update(initialState(demo), '2'), 'n').tm };
+  const type = (text) => { for (const ch of text) ({ data, model: m } = formKey(data, m, ch, {})); };
+  const enter = () => ({ data, model: m } = formKey(data, m, '\r', { name: 'return' }));
+  type('Log tampering');
+  for (let i = 0; i < 4; i++) enter();
+  type('A9');
+  for (let i = 0; i < 5; i++) enter();
+  assert.match(m.form.error, /no such id "A9"/);
+  ({ data, model: m } = formKey(data, m, undefined, { name: 'u', ctrl: true }));
+  type('A2');
+  ({ data, model: m } = formKey(data, m, undefined, { name: 's', ctrl: true }));
+  assert.equal(data.threats.at(-1).id, 'T5');
+  assert.equal(demo.threats.length, 4);
+  const old = StoredModel.parse({ boundaries: [], threats: [{ id: 'T1', stride: 'Tampering', severity: 'low', title: 't', description: 'd', files: [] }] });
+  assert.deepEqual([old.actors, old.threats[0].assets], [[], []]);
+});
+
+test('o opens the code of a threat on CODE REVIEW, where decisions reach the threat finding', () => {
+  const files = demoFiles();
+  const data = { ...demo, files: Object.keys(files).sort(), readFile: (f) => files[f], codeResults: {} };
+  let state = update(update(initialState(data), '2'), 'o');
+  assert.equal(state.tab, 2);
+  assert.match(render(state, 140, 40).join('\n'), /▶ +44 │ +inv = db\.get[\s\S]*\[T1\]|\[T1\][\s\S]*▶ +44 │/);
+  state = update(state, 'a');
+  assert.equal(state.data.findings[0].decision, 'accepted');
+  assert.deepEqual(state.data.codeResults, {});
+  assert.ok(!render(state, 140, 40).join('\n').includes('file changed'));
+  state.data = { ...state.data, readFile: () => ['edited'] };
+  assert.match(render(state, 140, 40).join('\n'), /file changed since this review/);
+});
+
+test('a threat whose file cannot be read still opens without crashing', () => {
+  let state = update(initialState({ ...demo, files: ['api/refunds.py'], readFile: () => { throw new Error('gone'); } }), '2');
+  state = { ...state, tm: { ...state.tm, pos: [items(state.data, 0).indexOf('T3'), 0, 0, 0] } };
+  assert.match(render(update(state, 'o'), 120, 30).join('\n'), /gone/);
+});
+
+test('file review findings are listed under their threat, and none are lost', () => {
+  const finding = (title) => ({ title, severity: 'low', startLine: 1, endLine: 1, why: 'w', flow: [], evidence: 'e', fix: 'x', decision: null });
+  const data = { ...demo, codeResults: { 'api/invoices.py': { findings: [finding('Verbose error')] }, 'lib/other.py': { findings: [finding('Weak hash')] } } };
+  let state = update(initialState(data), '2');
+  assert.match(render(state, 140, 45).join('\n'), /FINDINGS \(2\)[\s\S]*Verbose error[\s\S]*file review/);
+  state = update(update(update(state, 'tab'), 'down'), 'a'); // the second finding of T1
+  assert.equal(state.data.codeResults['api/invoices.py'].findings[0].decision, 'accepted');
+  assert.equal(state.data.findings[0].decision, null);
+  assert.equal(items(state.data, 0).at(-1), '_unmapped');
+  state = { ...state, tm: { ...newModel(), pos: [4, 0, 0, 0] } };
+  assert.match(render(state, 140, 40).join('\n'), /Findings with no threat[\s\S]*Weak hash/);
+  assert.match(update(state, 'e').tm.note, /typed in/);
+  assert.equal(items(state.data, 3).length, 5);
+});
+
+test('scan finds the planted bugs, fills every part, and never repeats a secret', () => {
+  const files = {
+    'app.py': ['import os', 'API_KEY = "sk-live-9f8a7b6c5d4e3f2a1b0c"', 'def search(q):', '    return db.execute("SELECT * FROM t WHERE n = \'%s\'" % q)', 'def ping(host):', '    os.system("ping -c1 " + host)'],
+    'safe.py': ['def add(a, b):', '    return a + b', '# os.system(cmd)', 'PASSWORD = os.environ["PASSWORD"]', 'db.execute("SELECT * FROM t WHERE n = ?", (q,))'],
+    'web.js': ['const m = re.exec(line);', 'el.innerHTML = "";', 'el.innerHTML = req.query.name;'],
+  };
+  const empty = { threats: [], actors: [], assets: [], boundaries: [], findings: [], reviewed: {}, codeResults: {} };
+  const read = (f) => files[f];
+  const { data, found } = scan(empty, Object.keys(files), read);
+  assert.deepEqual(data.findings.map((f) => `${f.rule} ${f.file}:${f.startLine}`), ['hardcoded-secret app.py:2', 'sql-built app.py:4', 'py-shell app.py:6', 'inner-html web.js:3']);
+  assert.equal(found, 4);
+  assert.deepEqual(data.threats.map((t) => t.id), ['T-SQL', 'T-CMD', 'T-SECRET', 'T-XSS']);
+  assert.ok(data.actors.length && data.assets.length);
+  assert.ok(!JSON.stringify(data).includes('9f8a7b'));
+  // Decisions survive a second scan, and a fix is confirmed when the line is gone.
+  data.findings[1] = { ...data.findings[1], fixStatus: 'done' };
+  data.findings[2] = { ...data.findings[2], decision: 'accepted' };
+  files['app.py'][3] = '    return db.execute(SQL, (q,))';
+  const again = scan(data, Object.keys(files), read).data;
+  assert.equal(again.findings.find((f) => f.rule === 'sql-built').confirmed, true);
+  assert.equal(again.findings.find((f) => f.rule === 'py-shell').decision, 'accepted');
+  assert.equal(again.findings.length, 4);
+});
+
+test('the model loop goes on until nothing is left, keeping only confirmed claims on real lines', async () => {
+  const files = { 'a.py': ['def ping(host):', ...Array.from({ length: 7 }, (_, i) => `    run_step_${i}(host)`)] };
+  let data = { threats: [], actors: [], assets: [], findings: [], reviewed: {}, codeResults: {} };
+  let asked = 0;
+  // Proposes two of whatever is still open, plus a line that does not exist.
+  const ask = async (prompt, schema) => {
+    if (!schema.properties.items) return { reason: 'r', true_claim: !/run_step_6\(host\)\n\nIs/.test(prompt) };
+    asked++;
+    const open = schema.properties.items.items.properties.line.enum;
+    return { items: [...open.slice(0, 2), 'made_up_line()'].map((line) => ({ line, title: line, attack: 'a', why: 'w', fix: 'f', stride: 'Tampering', severity: 'high', actor: 'Outside attacker', asset: 'The server' })) };
+  };
+  const run = () => llmScan({ ask, files: Object.keys(files), readLines: (f) => files[f], current: () => data, apply: (next) => { data = next; } });
+  const stats = await run();
+  assert.deepEqual(stats.threat, { proposed: 7, kept: 6 });
+  assert.equal(asked, 4 + 1); // four threat rounds, then one review round for the line that is left
+  assert.deepEqual(stats.review, { proposed: 1, kept: 0 });
+  assert.deepEqual(data.findings.map((f) => f.startLine), [2, 3, 4, 5, 6, 7]);
+  assert.equal((await run()).files, 0);
+  // A rule scan afterwards keeps what the model found.
+  const after = scan(data, Object.keys(files), (f) => files[f]).data;
+  assert.equal(after.findings.filter((f) => f.by === 'model').length, 6);
+  assert.equal((await llmScan({ ask, files: Object.keys(files), readLines: (f) => files[f], current: () => after, apply: () => {} })).files, 0);
+});
+
+test('scan progress shows the file, step and prompt on the chat tab', () => {
+  const progress = { n: 2, total: 4, file: 'api/run.js', stage: 5, pass: 'threats', round: 3, doing: 'checking "SQL injection"', prompts: 7, tokens: 42, since: Date.now(), started: Date.now() };
+  const state = { ...initialState(demo), progress };
+  const out = render(state, 100, 30);
+  assert.match(out.join('\n'), /file 2\/4 +api\/run\.js[\s\S]*step 5\/6 threats · round 3 · checking "SQL injection"[\s\S]*prompt 7 · \d+s · 42 tokens/);
+  for (const line of out) assert.equal([...line].length, 100);
+});
+
+test('the pipeline goes design, graph, assets, actors, then threats that use them', async () => {
+  const files = { 'a.js': ['const b = require("./b");', 'run(req.query.cmd);'], 'b.js': ['module.exports = (x) => eval(x);'] };
+  let data = scan({ threats: [], actors: [], assets: [], boundaries: [], findings: [], reviewed: {}, codeResults: {} }, Object.keys(files), (f) => files[f]).data;
+  const seen = [];
+  const ask = async (prompt, schema, ...extra) => {
+    assert.equal(extra.length, 0); // the real client reads a third argument as an abort signal
+    const p = schema.properties;
+    if (p.purpose) return { purpose: 'runs things', inputs: 'web', data: 'none' };
+    if (p.overview) return { overview: 'A command runner.', components: [], entry_points: ['web'], data_stores: [], external_services: [], trust_boundaries: ['web > app'] };
+    if (p.assets) return { assets: [{ name: 'The host', sensitivity: 'high', location: 'server' }] };
+    if (p.actors) return { actors: [{ name: 'Web user', goal: 'run code', access: 'the site', skill: 'Low' }] };
+    if (p.actor) return { actor: 'Web user', asset: 'The host' };
+    if (!p.items) return { reason: 'r', true_claim: true };
+    const f = p.items.items.properties;
+    assert.match(prompt, /^Project: A command runner\./);
+    if (f.actor) assert.deepEqual([f.actor.enum, f.asset.enum], [['Web user'], ['The host']]);
+    return { items: [{ line: f.line.enum[0], title: 'Bad', attack: 'a', why: 'w', fix: 'f', stride: 'Tampering', severity: 'high', actor: 'Web user', asset: 'The host' }] };
+  };
+  const stages = [];
+  const run = () => runPipeline({ ask, files: Object.keys(files), readLines: (f) => files[f], current: () => data, apply: (next) => { data = next; }, onStep: (s) => stages.at(-1) !== s.stage && stages.push(s.stage), onEvent: (e) => seen.push(e) });
+  await run();
+  assert.deepEqual(stages.slice(0, 5), [1, 2, 3, 4, 5]);
+  assert.ok(stages.includes(6) || stages.includes(5));
+  assert.equal(data.hld.overview, 'A command runner.');
+  assert.match(data.hld.graph, /-->/);
+  assert.deepEqual([data.actors.map((a) => a.name), data.assets.map((a) => a.name)], [['Web user'], ['The host']]);
+  assert.ok(data.threats.every((t) => t.actors[0] === 'MA1' && t.assets[0] === 'MD1'));
+  stages.length = 0;
+  await run();
+  assert.deepEqual(stages, []); // nothing changed, so nothing is asked again
+});

@@ -1,0 +1,78 @@
+# minutes
+
+Install (needs Node 20 or later and [Ollama](https://ollama.com/download)):
+
+```
+curl -fsSL https://closed.sh/minutes/install.sh | sh
+```
+
+The script only checks for Node and npm, then runs `npm install -g` on this repository's source archive. It does not use sudo. [Read it first](install.sh) if you like.
+
+From a clone of this repository:
+
+```
+npm install -g .     # once, from this folder
+minutes              # in any project: open the app, then type /scan
+minutes scan         # scan and write reports only
+```
+
+The model is fixed for now: `qwen2.5-coder:7b` (`ollama pull qwen2.5-coder:7b`), run by Ollama, which is started for you. No code leaves your computer.
+
+`/scan` works in steps (`src/pipeline.js`): high level design, code graph, assets, threat actors, threats, code review. Each step is told what the earlier ones found, and the design is saved as `hld-*.md` on ARTIFACTS. For threats (`src/llm-scan.js`) the model proposes threats chunk by chunk, may only point at lines that exist, and checks each claim a second time. Each chunk is asked again, without the lines already raised, until nothing is left; code review then runs the same loop over the other lines. Code rules (`src/rules.js`) run too, as a safety net; each threat is marked `by model` or `by rule`. A local model misses bugs and invents others, so treat its threats as leads. Rules catch common mistakes only, so no findings does not mean safe. Results go to `.harness/` in the project; add it to `.gitignore`.
+
+The sections below also describe the earlier Claude setup, which is not used at the moment.
+
+# threat-review-harness
+
+Threat model and secure code review in the terminal, on three columns: threats, code, finding.
+
+## Run it
+
+Needs Node 20 or later.
+
+    npm install
+    npm start                  # sample data, no account needed
+    npm link                   # makes the "harness" command available
+
+## Review a repository
+
+    ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart
+    harness model ./repo       # writes .harness/threats.json, which you can edit
+    harness review ./repo
+    harness tui ./repo
+
+It opens on **Chat**. Run `harness` with no command to chat about the current folder.
+
+Tabs: **CHAT**, **THREAT MODEL**, **SECURE CODE REVIEW**, **GRAPHS**, **ARTIFACTS**, **OVERVIEW**, **SETTINGS**, **HELP**. Press Shift+Tab for the next tab (works while typing), or click a tab.
+
+**THREAT MODEL** has four linked sections: threats, actors, assets and remediations. Each threat lists its findings, including file review findings matched by file; unmatched ones appear under "Findings with no threat". `o` (or a CODE link) opens the code on the SECURE CODE REVIEW tab. `[` `]` change section, Enter follows a link on the right and Backspace goes back. `e` edits and `n` adds a threat, actor or asset. On a fix, `s` changes its status and `p` copies the new code. `r` reviews the threat again and `x` exports the remediation plan. A done fix is marked confirmed only when a later review reports nothing for that threat in the file; that is not a test.
+
+**GRAPHS** shows which files import which (JavaScript, TypeScript, Python), built locally without a model. `d` changes depth, `e` exports the selected file's surroundings as Mermaid, `w` exports everything.
+
+**ARTIFACTS** makes and previews files in `.harness/artifacts/`: `t` threat model report, `c` code review report, `s` SARIF, `h` chat transcript.
+
+**SECURE CODE REVIEW** has findings on the left (worst first), files and the selected code in the middle, and details on the right. Tab moves between findings, files, code and details; PgUp/PgDn scroll the code. Press `r` to review the selected file, then `a`, `f` or `u`. Esc stops a review. File review results are saved in `.harness/code-review.json`.
+
+**Subagents:** chat can hand separate tasks to up to 8 helpers per reply. They run side by side, can only read, and cannot start helpers of their own.
+
+**Session name** shows at the bottom (`--name`, `/rename` or Settings).
+
+**Settings** picks the model or a custom model ID, API URL and key, thinking effort, steps per reply, subagents, colours and mouse. It is saved in `~/.config/threat-review-harness/settings.json`; `--model` overrides it for one run. Press Shift+Tab for the next tab (works while typing), or click a tab.
+
+**Chat** works like a coding agent that can only read: ask about the code, watch which files it opens, `/finding <question>` to discuss the selected finding, `/clear` to start over, Esc to stop a reply. `harness chat ./repo` needs no threat model. The conversation is not saved.
+
+Keys: arrows or j/k move, tab changes column, a accepts, f marks a false positive, u undoes, q quits.
+Click a finding to open it; the mouse wheel scrolls. Hold Shift to select text. Set `NO_COLOR=1` to turn colors off.
+
+## Know before you use it
+
+- `model`, `review`, `chat` and the `r` key send source code to the Anthropic API and cost money. Each threat is a separate run.
+- An API key saved on Settings is plain text in that file (readable only by you). A custom API URL receives your code and that key.
+- The default model is `claude-opus-5-6` (change on Settings or with `--model`). It and Fable need 30-day data retention.
+- Refused requests may be retried by the API on a fallback model.
+- The model can only list, search and read files in the repository. It cannot run or change anything.
+- Common secret files (`.env`, keys, credential files) are excluded by name. Secrets written inside source files are still sent.
+- Findings come from reading code. Nothing is tested or reproduced yet.
+- `.harness/` holds code excerpts. Add it to the reviewed repository's `.gitignore`.
+
+Not in this version: `verify`.

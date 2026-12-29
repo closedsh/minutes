@@ -1,0 +1,150 @@
+// The ARTIFACTS tab: reports made from your results, and where they are kept.
+import { wrap, clean } from './text.js';
+import { highlight } from './highlight.js';
+
+const stamp = (date) => date.toISOString().slice(0, 19).replace(/[-:]/g, '').replace('T', '-');
+export const artifactName = (kind, ext, n = 1) => `${kind}-${stamp(new Date())}${n > 1 ? `-${n}` : ''}.${ext}`;
+
+// For the demo: the same interface as the folder on disk, kept in memory.
+export function memoryArtifacts() {
+  const files = new Map();
+  return {
+    list: () => [...files.keys()].reverse(),
+    read: (name) => files.get(name),
+    write: (kind, ext, text) => {
+      let n = 1;
+      while (files.has(artifactName(kind, ext, n))) n++;
+      const name = artifactName(kind, ext, n);
+      files.set(name, text);
+      return name;
+    },
+  };
+}
+
+// Findings from both review tabs, without the ones marked false positive.
+export function allFindings(data) {
+  const fromThreats = data.findings.map((f) => ({ ...f, source: f.threatId }));
+  const fromFiles = Object.entries(data.codeResults ?? {}).flatMap(([file, r]) => r.findings.map((f) => ({ ...f, file, source: 'code-review' })));
+  return [...fromThreats, ...fromFiles].filter((f) => f.decision !== 'false_positive');
+}
+
+const ORDER = ['critical', 'high', 'medium', 'low'];
+const section = (f) => [`### ${f.severity.toUpperCase()}: ${f.title}`, '', `\`${f.file}\` lines ${f.startLine}-${f.endLine} · ${f.decision ?? 'open'} · from reading code, not tested`, '',
+  f.why, '', '**Evidence:** ' + f.evidence, '', '**Fix:** ' + f.fix, ''];
+const tidy = (lines) => lines.join('\n').split('\n').map(clean).join('\n') + '\n';
+const sorted = (list) => [...list].sort((a, b) => ORDER.indexOf(a.severity) - ORDER.indexOf(b.severity));
+
+export function threatReport(data) {
+  const found = allFindings(data);
+  return tidy([`# Threat model: ${data.repo}`, '', ...(data.hld?.overview ? ['## Overview', '', data.hld.overview, ''] : []), '## Trust boundaries', '', ...data.boundaries.map((b) => `- ${b}`), '',
+    ...data.threats.flatMap((t) => {
+      const mine = found.filter((f) => f.source === t.id);
+      return [`## ${t.id} ${t.title}`, '', `${t.stride} · ${t.severity}`, '', t.description, '',
+        ...(mine.length ? mine.flatMap(section) : [t.id in data.reviewed ? 'Reviewed, no findings.' : '**Not reviewed yet.**', ''])];
+    })]);
+}
+
+export function codeReport(data) {
+  const entries = Object.entries(data.codeResults ?? {});
+  return tidy([`# Code review: ${data.repo}`, '', `Files reviewed: ${entries.length} of ${data.files?.length ?? 0}. Files not listed were not reviewed.`, '',
+    ...entries.flatMap(([file, r]) => {
+      const mine = [...r.findings.map((f) => ({ ...f, file })), ...data.findings.filter((f) => f.file === file)].filter((f) => f.decision !== 'false_positive');
+      return [`## ${file}`, '', ...(mine.length ? sorted(mine).flatMap(section) : ['No findings.', ''])];
+    })]);
+}
+
+export function sarif(data) {
+  const level = { critical: 'error', high: 'error', medium: 'warning', low: 'note' };
+  const found = sorted(allFindings(data));
+  return JSON.stringify({
+    $schema: 'https://json.schemastore.org/sarif-2.1.0.json', version: '2.1.0',
+    runs: [{
+      tool: { driver: { name: 'minutes', rules: [...new Set(found.map((f) => f.source))].map((id) => ({ id })) } },
+      results: found.map((f) => ({
+        ruleId: f.source, level: level[f.severity], message: { text: `${f.title}. ${f.why}` },
+        locations: [{ physicalLocation: { artifactLocation: { uri: f.file.split('/').map(encodeURIComponent).join('/') },
+          region: { startLine: Math.max(1, f.startLine), endLine: Math.max(1, f.startLine, f.endLine) } } }],
+      })),
+    }],
+  }, null, 2) + '\n';
+}
+
+export const transcript = (log) => tidy(['# Chat', '', ...log.map((l) => ({ user: `**You:** ${l.text}\n`, assistant: `${l.text}\n`, tool: `- \`${l.text}\``, result: `  - ${l.text}`, error: `> ${l.text}`, note: `> ${l.text}` })[l.kind])]);
+
+export const newArtifacts = () => ({ file: 0, column: 0, scroll: 0, note: '' });
+
+export function remediationPlan(data) {
+  const order = ['todo', 'doing', 'done', 'accepted'];
+  const list = sorted(allFindings(data))
+    .sort((a, b) => order.indexOf(a.fixStatus ?? 'todo') - order.indexOf(b.fixStatus ?? 'todo'));
+  return tidy([`# Remediation plan: ${data.repo}`, '', ...list.flatMap((f) => {
+    const r = f.remediation ?? { title: f.fix, before: '', after: '', effort: '', test: '' };
+    return [`## ${r.title}`, '', `Status: ${f.fixStatus ?? 'todo'}${f.confirmed ? ' (a later review no longer reports it)' : ''} · ${f.severity} · effort ${r.effort || 'unknown'}`, '',
+      `Finding: ${f.title} (\`${f.file}\` lines ${f.startLine}-${f.endLine})`, '',
+      ...(r.after ? ['```', ...r.before.split('\n').map((l) => `- ${l}`), ...r.after.split('\n').map((l) => `+ ${l}`), '```', ''] : []), ...(r.test ? [`Test: ${r.test}`, ''] : [])];
+  })]);
+}
+
+// Written after every scan, so ARTIFACTS has them.
+export function hldReport(data) {
+  const h = data.hld;
+  const list = (title, items) => (items?.length ? [`## ${title}`, '', ...items.map((x) => `- ${x}`), ''] : []);
+  return tidy([`# High level design: ${data.repo}`, '', 'Written by a local model from the source. Check it before relying on it.', '', h.overview, '',
+    ...list('Components', h.components?.map((c) => `**${c.name}**: ${c.role} (${c.files.join(', ')})`)),
+    ...list('Entry points', h.entryPoints), ...list('Data stores', h.dataStores), ...list('External services', h.external), ...list('Trust boundaries', data.boundaries),
+    ...list('Assets', data.assets?.map((a) => `${a.name}: ${a.sensitivity}, ${a.location}`)), ...list('Threat actors', data.actors?.map((a) => `${a.name}: ${a.goal} (${a.access})`)),
+    '## Code graph', '', '```mermaid', ...h.graph.trimEnd().split('\n'), '```', '']);
+}
+
+export function writeReports(data) {
+  if (data.hld) data.artifacts.write('hld', 'md', hldReport(data));
+  data.artifacts.write('threat-report', 'md', threatReport(data));
+  data.artifacts.write('code-report', 'md', codeReport(data));
+  data.artifacts.write('findings', 'sarif', sarif(data));
+}
+
+const MAKE = { t: ['threat-report', 'md', threatReport], c: ['code-report', 'md', codeReport], s: ['findings', 'sarif', sarif] };
+
+export function artifactKey(data, art, key, log) {
+  const delta = key === 'up' || key === 'k' ? -1 : key === 'down' || key === 'j' ? 1 : 0;
+  if (['tab', 'left', 'right'].includes(key)) return { ...art, column: 1 - art.column };
+  if (delta && art.column === 1) return { ...art, scroll: Math.max(0, art.scroll + delta) };
+  if (delta) return { ...art, file: Math.max(0, Math.min(data.artifacts.list().length - 1, art.file + delta)), scroll: 0, note: '' };
+  const make = key === 'h' ? ['chat', 'md', () => transcript(log)] : MAKE[key];
+  if (!make) return art;
+  try {
+    const [kind, ext, build] = make;
+    const name = data.artifacts.write(kind, ext, build(data));
+    return { ...art, file: Math.max(0, data.artifacts.list().indexOf(name)), scroll: 0, note: `Saved ${name}` };
+  } catch (err) {
+    return { ...art, note: err.message };
+  }
+}
+
+export function artifactColumns(data, art, widths, height) {
+  const names = data.artifacts.list();
+  art.file = Math.max(0, Math.min(art.file, names.length - 1));
+  const name = names[art.file];
+  const top = Math.max(0, Math.min(art.file - Math.floor(height / 2), names.length - height + 9));
+  const left = [
+    ...(art.note ? [...wrap(art.note, widths[0] - 2).map((t) => [[t, 'green']]), []] : []),
+    [['MAKE', 'brand']],
+    ...[['t', 'threat model report'], ['c', 'code review report'], ['s', 'findings as SARIF'], ['h', 'save this chat']].map(([k, d]) => [[` ${k}  `, 'tealBold'], [d, 'dim']]),
+    [], [['SAVED', 'brand']],
+    ...names.slice(top).map((n, i) => [[top + i === art.file ? '▌' : ' ', 'teal', { artifact: top + i }], [n, top + i === art.file ? 'bold' : '', { artifact: top + i }]]),
+  ];
+  if (!names.length) left.push([[' nothing yet', 'dim']]);
+
+  let right = [[['Press t, c, s or h to make one.', 'dim']]];
+  if (name) {
+    const markdown = name.endsWith('.md');
+    let text = '';
+    try { text = data.artifacts.read(name); } catch (err) { text = err.message; }
+    right = text.split('\n').slice(0, 2000).flatMap((line) => {
+      if (!markdown) return [highlight(clean(line), 'x.js')];
+      return wrap(line, widths[1] - 2).map((t) => [[t, line.startsWith('#') ? 'brand' : line.startsWith('**') ? 'bold' : '']]);
+    });
+  }
+  art.scroll = Math.min(art.scroll, Math.max(0, right.length - height));
+  return { titles: ['ARTIFACTS', `PREVIEW  ${name ?? ''}`], blocks: [left, right.slice(art.scroll)] };
+}
