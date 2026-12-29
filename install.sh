@@ -37,7 +37,13 @@ if ! npm install -g "$SRC"; then
 fi
 
 say ""
-say "Installed: $(command -v minutes 2>/dev/null || echo 'minutes (not on your PATH yet; add npm'"'"'s global bin folder to PATH)')"
+bin="$(npm prefix -g)/bin"
+if [ -x "$bin/minutes" ]; then
+  say "Installed: $bin/minutes"
+  case ":$PATH:" in *":$bin:"*) ;; *) say "That folder is not on your PATH yet. Add it:  export PATH=\"$bin:\$PATH\"" ;; esac
+else
+  say "Installed. If \"minutes\" is not found, add npm's global bin folder to your PATH."
+fi
 
 if command -v ollama >/dev/null 2>&1; then
   say "Ollama found. Fetch the model once:  ollama pull $MODEL"
