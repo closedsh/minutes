@@ -9,6 +9,7 @@ import { newArtifacts, artifactKey, artifactColumns, allFindings } from './artif
 import { newCodeReview, codeKey, codeColumns, codeFinding, selectFile, selectFinding, openFile, visualColumn, focusFor } from './code-review.js';
 import { SETTINGS, DEFAULTS, show, checkValue } from '../project/settings.js';
 import { overviewColumns } from './overview.js';
+import { pickerLines } from './model-picker.js';
 import { clean } from './text.js';
 
 export const TABS = ['CHAT', 'THREAT MODEL', 'SECURE CODE REVIEW', 'GRAPHS', 'ARTIFACTS', 'OVERVIEW', 'SETTINGS', 'HELP'];
@@ -53,6 +54,8 @@ export function initialState(data) {
 function change(state, i, step) {
   const { key, values, type } = SETTINGS[i];
   if (type === 'action') return { ...state, setting: i, pending: { type: 'test' } };
+  // With a proxy the model is chosen from its list, which the app has to fetch.
+  if (key === 'customModel' && state.settings.apiUrl) return { ...state, setting: i, picker: { loading: true }, pending: { type: 'models' } };
   // A secret starts empty, so it is retyped whole and never shown.
   if (!values) return { ...state, setting: i, edit: { key, value: type === 'secret' ? '' : state.settings[key], error: '', pasting: false } };
   const value = values[(values.indexOf(state.settings[key]) + step + values.length) % values.length];
@@ -83,7 +86,7 @@ export function editKey(state, ch, key) {
 const openCode = (state, { file, title }) => ({ ...go(state, CODE), code: openFile(state.data, state.code, file, title), pending: null });
 
 // `last` remembers which review tab you were on, for /finding in Chat.
-const go = (state, tab) => ({ ...state, tab, last: tab === THREATS || tab === CODE ? tab : state.last });
+const go = (state, tab) => ({ ...state, tab, picker: null, last: tab === THREATS || tab === CODE ? tab : state.last });
 
 export function update(state, key) {
   const delta = key === 'up' || key === 'k' ? -1 : key === 'down' || key === 'j' ? 1 : 0;
@@ -267,6 +270,8 @@ export function frame(state, cols, rowCount) {
     blocks = shown.map((c) => code.blocks[c]);
   } else if (state.tab === CHAT) {
     blocks = [chatLines(state.chat, w - 1, height, state)];
+  } else if (state.tab === PREFS && state.picker) {
+    blocks = [pickerLines(state.picker, state.settings.customModel, w - 2, height)];
   } else if (state.tab === PREFS) {
     const { lines, at } = settingsLines(state, w - 2);
     blocks = [lines.slice(Math.max(0, Math.min(at - height + 6, lines.length - height)))];
@@ -314,7 +319,7 @@ export function frame(state, cols, rowCount) {
     out.push([bar, ...shown.flatMap((_, c) => [...fit([[' ', ''], ...(blocks[c][i] ?? [])], widths[c]), after(c)])]);
   }
   out.push(rule('├', '┴', '┤'),
-    full(spread((state.flash ? [['✓', state.flash]] : state.edit ? [['Enter', 'save'], ['Esc', 'cancel'], ['Ctrl+U', 'clear']] : state.tab === THREATS ? threatHints(state) : state.local && state.tab === CODE ? [['r', 'rescan'], ...HINTS[CODE].slice(1)] : HINTS[state.tab])
+    full(spread((state.flash ? [['✓', state.flash]] : state.picker ? [['↑↓', 'move'], ['Enter', 'choose'], ['Esc', 'cancel']] : state.edit ? [['Enter', 'save'], ['Esc', 'cancel'], ['Ctrl+U', 'clear']] : state.tab === THREATS ? threatHints(state) : state.local && state.tab === CODE ? [['r', 'rescan'], ...HINTS[CODE].slice(1)] : HINTS[state.tab])
       .reduce((kept, [k, d]) => (kept.room >= width(k) + width(d) + 3 ? { room: kept.room - width(k) - width(d) - 3, spans: [...kept.spans, [` ${k}`, 'tealBold'], [` ${d} `, 'dim']] } : { ...kept, room: 0 }), { room: w - width(state.settings.session) - (state.usage ? 30 : 4), spans: [] }).spans, [...(state.usage ? [[` ctx ${short(state.usage.context)}${state.usage.window ? `/${short(state.usage.window)}` : ''} · ${short(state.usage.tokens)} tokens `, 'dim']] : []), [` ◈ ${state.settings.session} `, 'purple']], w)),
     [['╰' + '─'.repeat(w) + '╯', 'frame']]);
   return out;
@@ -371,6 +376,7 @@ export function click(state, { x, y }, cols, rowCount) {
   if ('item' in target) return { ...state, tm: { ...setPos(state.data, state.tm, target.item), column: 0 } };
   if ('link' in target && target.link.type === 'code') return openCode(state, { file: target.link.id, title: target.link.title });
   if ('link' in target) return { ...state, tm: follow(state.data, state.tm, target.link) };
+  if ('pick' in target) return { ...state, pending: { type: 'pick', name: target.pick } };
   if ('setting' in target) return change(state, target.setting, 1);
   if ('column' in target && state.tab === CODE) return { ...state, code: { ...state.code, column: focusFor(target.column) } };
   if ('column' in target) return PANEL[state.tab] ? { ...state, [PANEL[state.tab]]: { ...state[PANEL[state.tab]], column: target.column } } : { ...state, column: target.column };

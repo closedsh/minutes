@@ -10,6 +10,8 @@ import { load, save } from '../src/project/store.js';
 import { clean } from '../src/ui/text.js';
 import { overviewColumns, summary, zoneOf } from '../src/ui/overview.js';
 import { markdown } from '../src/ui/markdown.js';
+import { listModels, listAddress } from '../src/model/model.js';
+import { pickerKey, openList, matches, fuzzy } from '../src/ui/model-picker.js';
 import { inView } from '../src/ui/text.js';
 import { dividerAt, dragDivider, sizeKey, columnsOf, redraw, render, update, initialState, click, frame, selectedText } from '../src/ui/view.js';
 import { createMouse } from '../src/ui/mouse.js';
@@ -900,4 +902,57 @@ test('a markdown file opens formatted in the preview and in code review', () => 
     assert.match(text, /bold words/);
     assert.ok(!text.includes('**') && !text.includes('# Heading'), tab);
   }
+});
+
+test('the proxy lists its models, and only it gets the key', async () => {
+  const asked = [];
+  const server = http.createServer((req, res) => {
+    asked.push([req.url, req.headers.authorization]);
+    res.end(JSON.stringify({ data: [{ id: 'b-model' }, { id: 'a-model' }, { id: 'b-model' }, { id: 'bad name' }, { id: '\u001b[31m' }] }));
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const prefs = { apiUrl: `http://127.0.0.1:${server.address().port}/v1`, apiKey: 'k-9' };
+  assert.deepEqual(await listModels(prefs), ['a-model', 'b-model']);
+  assert.deepEqual(asked, [['/v1/models', 'Bearer k-9']]);
+  server.close();
+  // Bedrock's runtime address has no list, so the same region's other address is asked.
+  const bedrock = listAddress({ apiUrl: 'https://bedrock-runtime.xx-test-1.amazonaws.com/openai/v1' });
+  assert.equal(bedrock.base + bedrock.route, 'https://bedrock-mantle.xx-test-1.api.aws/v1/models');
+  // Only Amazon's own host name counts, not one that merely starts like it.
+  assert.equal(listAddress({ apiUrl: 'https://bedrock-runtime.xx-test-1.amazonaws.com.example.net/v1' }).base, 'https://bedrock-runtime.xx-test-1.amazonaws.com.example.net');
+});
+
+test('the model list is searched by typing, and a name can be typed in full', () => {
+  let picker = openList(['deepseek.v3.2', 'moonshotai.kimi-k2.5', 'qwen.coder'], 'qwen.coder');
+  assert.equal(picker.at, 2);
+  for (const ch of 'kimi') picker = pickerKey(picker, ch, { name: ch }).picker;
+  assert.deepEqual(matches(picker), ['moonshotai.kimi-k2.5']);
+  assert.deepEqual(pickerKey(picker, '', { name: 'return' }), { choose: 'moonshotai.kimi-k2.5' });
+  for (const ch of 'xx') picker = pickerKey(picker, ch, { name: ch }).picker;
+  assert.deepEqual(pickerKey(picker, '', { name: 'return' }), { choose: 'kimixx' });
+  assert.deepEqual(pickerKey(picker, '', { name: 'escape' }), { close: true });
+
+  // Enter on the model name opens the list only when there is a proxy to ask.
+  const tab = update(initialState(demo), '7');
+  const on = { ...tab, setting: 1, settings: { ...tab.settings, apiUrl: 'http://localhost:4000' } };
+  assert.deepEqual(update(on, 'return').pending, { type: 'models' });
+  assert.ok(update({ ...tab, setting: 1 }, 'return').edit);
+  const shown = { ...on, picker: openList(['a-model', 'b-model'], '') };
+  const text = frame(shown, 120, 30).map((line) => line.map(([t]) => t).join(''));
+  const y = text.findIndex((line) => line.includes('b-model'));
+  assert.deepEqual(click(shown, { x: text[y].indexOf('b-model') + 1, y: y + 1 }, 120, 30).pending, { type: 'pick', name: 'b-model' });
+});
+
+test('the model list is searched loosely, best match first', () => {
+  const ids = ['deepseek.v3.1', 'deepseek.v3.2', 'mistral.devstral-2', 'moonshotai.kimi-k2.5', 'qwen.qwen3-coder-next'];
+  const search = (filter) => matches({ ids, filter });
+  assert.equal(search('ds32')[0], 'deepseek.v3.2');
+  assert.equal(search('kimi25')[0], 'moonshotai.kimi-k2.5');
+  assert.equal(search('QCN')[0], 'qwen.qwen3-coder-next');
+  assert.equal(search('devstral')[0], 'mistral.devstral-2'); // letters side by side come first
+  assert.deepEqual(search('zzz'), []);
+  assert.deepEqual(search(''), ids);
+  assert.equal(fuzzy('ab', 'ba'), null); // the order of the letters counts
+  const lines = frame({ ...update(initialState(demo), '7'), picker: { ids, filter: 'ds32', at: 1 } }, 120, 30).flat();
+  assert.ok(lines.some(([t, style]) => style === 'tealBold' && t === 'd'));
 });

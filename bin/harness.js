@@ -53,7 +53,7 @@ async function main() {
     return;
   }
 
-  const { createModelChat, ask, labelOf, idOf, agentsOf, testConnection } = await import('../src/model/model.js');
+  const { createModelChat, ask, labelOf, idOf, agentsOf, testConnection, listModels } = await import('../src/model/model.js');
   const { buildKnowledge } = await import('../src/analysis/knowledge.js');
   const { inGit } = await import('../src/project/repo.js');
   const { buildCodeql, analyzeCodeql } = await import('../src/analysis/codeql.js');
@@ -62,7 +62,7 @@ async function main() {
   let live = data;
   const chat = createModelChat({ repo, getData: () => live, memory });
   return runTui(data, {
-    onChange: persist, onCodeChange: persistCode, onModelChange: persistModel, chat, modelName: labelOf, testModel: testConnection, session: values.name ?? repo.name,
+    onChange: persist, onCodeChange: persistCode, onModelChange: persistModel, chat, modelName: labelOf, testModel: testConnection, listModels, session: values.name ?? repo.name,
     onData: (next) => { live = next; },
     scanner: { memory, files: () => repo.list(), readLines: repo.readLines, ask, model: idOf, agents: agentsOf, knowledge: buildKnowledge, git: inGit(repo.root), analyze: (files, readLines, options) => analyzeCodeql(repo.root, files, readLines, options), codeql: (files, readLines, options) => buildCodeql(repo.root, files, readLines, options), blocked: tooBroad ? 'This is your whole home folder or disk. Start minutes inside a project to scan it.' : '' },
   });

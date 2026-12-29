@@ -137,7 +137,7 @@ You can also use the mouse. To copy text, drag across it. To change a column wid
 | Proxy model name | The name in your proxy | `deepseek.v3.2` |
 | Proxy key | Your proxy key | Your Bedrock API key |
 
-Then run **Test connection**. To go back to the local model, clear **Proxy URL**.
+When you save the key, minutes shows the models of your proxy. Choose one. Type some letters of the name to search, such as `ds32` for `deepseek.v3.2`. To see the list again, press Enter on **Proxy model name**. minutes then tests the model. For AWS Bedrock, minutes gets the list from `bedrock-mantle.<region>.api.aws` with your key. To go back to the local model, clear **Proxy URL**.
 
 > **Caution:** A proxy receives your code. The provider can charge you for the tokens.
 

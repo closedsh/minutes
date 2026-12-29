@@ -165,6 +165,25 @@ export async function ask(prompt, schema, signal, onText, prefs) {
   return conform(JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1)), schema);
 }
 
+// Where the models are listed. An OpenAI-style proxy lists them itself. Bedrock's runtime address does not,
+// so its list is asked of Bedrock's other address in the same region, with the same key.
+export function listAddress(prefs) {
+  const to = target(prefs);
+  const region = to.base.match(/^https:\/\/bedrock-runtime\.([a-z0-9-]{1,30})\.amazonaws\.com(\/|$)/)?.[1];
+  return region ? { ...to, base: `https://bedrock-mantle.${region}.api.aws`, route: '/v1/models' } : { ...to, route: '/v1/models' };
+}
+
+export async function listModels(prefs, signal = AbortSignal.timeout(30_000)) {
+  if (!target(prefs).proxy) throw new Error('Set a Proxy URL first. The local model is fixed.');
+  const to = listAddress(prefs);
+  const res = await call(to, to.route, { signal });
+  const body = await res.json().catch(() => null);
+  // Names with spaces or control characters could not be saved or drawn.
+  const ids = [...new Set((body?.data ?? []).map((m) => m?.id).filter((id) => typeof id === 'string' && /^[\x21-\x7e]{1,200}$/.test(id)))].sort().slice(0, 1000);
+  if (!ids.length) throw new Error('The proxy answered without a list of models.');
+  return ids;
+}
+
 // The "Test connection" button. Never throws.
 export async function testConnection(prefs, signal = AbortSignal.timeout(60_000)) {
   const to = target(prefs);

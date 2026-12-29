@@ -1,6 +1,6 @@
 import { usage } from '../model/model.js';
 import readline from 'node:readline';
-import { initialState, update, render, redraw, click, selectedFinding, editKey, selectedText, dividerAt, dragDivider, sizeKey, CHAT, CODE, THREATS, GRAPHS } from './view.js';
+import { initialState, update, render, redraw, click, selectedFinding, editKey, selectedText, PREFS, dividerAt, dragDivider, sizeKey, CHAT, CODE, THREATS, GRAPHS } from './view.js';
 import { formKey, threatFor } from './threat-model.js';
 import { mergeReview } from '../scan/merge.js';
 import { remediationPlan } from './artifacts.js';
@@ -14,9 +14,10 @@ import { newCodeReview } from './code-review.js';
 import { newGraphs } from './graph-view.js';
 import { createMouse, MOUSE_ON, MOUSE_OFF } from './mouse.js';
 import { copyText } from './clipboard.js';
+import { pickerKey, openList } from './model-picker.js';
 import { loadSettings, saveSetting, loadColumns, saveColumns, modelOf, SETTINGS } from '../project/settings.js';
 
-export function runTui(data, { onChange = () => {}, onCodeChange = () => {}, onModelChange = () => {}, reviewer, threatReviewer, chat, model, session, modelName, scanner, testModel, onData = () => {} } = {}) {
+export function runTui(data, { onChange = () => {}, onCodeChange = () => {}, onModelChange = () => {}, reviewer, threatReviewer, chat, model, session, modelName, scanner, testModel, listModels, onData = () => {} } = {}) {
   const { stdin, stdout } = process;
   if (!stdin.isTTY || !stdout.isTTY) throw new Error('the screen needs an interactive terminal');
   const mouse = createMouse();
@@ -112,6 +113,12 @@ export function runTui(data, { onChange = () => {}, onCodeChange = () => {}, onM
         if (key === 'codeql' && !value) stopDatabase();
         // A different model or address starts over.
         if (['apiKey', 'apiUrl', 'customModel', 'model'].includes(key)) next = { ...next, test: null };
+        // A newly typed key is for the address beside it, so its models are offered straight away. A new
+        // address is not asked by itself: that would send it the key of the old one.
+        if (key === 'apiKey' && value && next.settings.apiUrl && listModels) {
+          next = { ...next, picker: { loading: true } };
+          queueMicrotask(loadModels);
+        }
         if ((key === 'apiKey' || key === 'apiUrl') && chat) {
           stopScan();
           running?.abort();
@@ -286,7 +293,26 @@ export function runTui(data, { onChange = () => {}, onCodeChange = () => {}, onM
       // A result for settings you have since changed would mislead.
       if (state.test) show(result);
     };
+    const loadModels = async () => {
+      const settings = state.settings;
+      const waiting = state.picker;
+      // Closed or asked again in the meantime: this answer is no longer wanted.
+      const show = (picker) => { if (state.picker === waiting && !restored) { state = { ...state, picker }; draw(); } };
+      if (!listModels) return show({ ...openList([], ''), error: 'This is the demo, so there is no proxy to ask.' });
+      try {
+        show(openList(await listModels(settings), settings.customModel));
+      } catch (err) {
+        show({ ...openList([], ''), error: err.message });
+      }
+    };
+    // Saves the choice, then tries it: a proxy can list models that it will not serve.
+    const choose = (name) => {
+      apply({ ...state, picker: null, settings: { ...state.settings, customModel: name } });
+      runTest();
+    };
     const run = (action) => {
+      if (action.type === 'models') loadModels();
+      if (action.type === 'pick') choose(action.name);
       if (action.type === 'test') runTest();
       if (action.type === 'copy') copyText(action.text, (s) => stdout.write(s));
       if (action.type === 'export') {
@@ -379,6 +405,14 @@ export function runTui(data, { onChange = () => {}, onCodeChange = () => {}, onM
               state = { ...state, flash: `Copied ${[...text].length} characters to the clipboard` };
             }
           }
+          return draw();
+        }
+        if (state.picker && state.tab === PREFS && !(key.name === 'tab' && key.shift) && !report?.click) {
+          const typed = report ? { name: report.wheel } : key;
+          if (report && !report.wheel) return;
+          const result = pickerKey(state.picker, report ? '' : ch, typed);
+          if (result.choose) choose(result.choose);
+          else state = { ...state, picker: result.close ? null : result.picker };
           return draw();
         }
         if (!report && key.name === 'tab' && key.shift) {
