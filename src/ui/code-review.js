@@ -4,6 +4,7 @@ import { hashOf } from '../shared/hash.js';
 import { fit, wrap, inView } from './text.js';
 import { highlight } from './highlight.js';
 import { markdown, isMarkdown } from './markdown.js';
+import { CALL } from '../scan/alerts.js';
 
 const STATUS = { accepted: ['✓ accepted', 'green'], false_positive: ['✗ false positive', 'dim'], open: ['● open', 'amber'] };
 const SPIN = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏';
@@ -30,7 +31,8 @@ function everyFinding(data) {
   if (last && last.from.every((x, i) => x === from[i])) return last.all;
   const all = (data.files ?? [])
     .flatMap((name, file) => findingsOf(data, name).map((f, pick) => ({ ...f, at: { file, pick } })))
-    .sort((a, b) => SEVERITIES.indexOf(a.severity) - SEVERITIES.indexOf(b.severity));
+    // Likely false positives go to the end.
+    .sort((a, b) => (a.verdict === 'rejected') - (b.verdict === 'rejected') || SEVERITIES.indexOf(a.severity) - SEVERITIES.indexOf(b.severity));
   if (data.files) made.set(data.files, { from, all });
   return all;
 }
@@ -131,7 +133,8 @@ export function codeColumns(data, code, widths, height, tick, compact = false) {
       .forEach((t, n) => left.push([mark, [` ${t}`, n ? (on ? 'bold' : '') : f.severity, target]]));
     const [label, style] = STATUS[f.decision ?? 'open'];
     // An open finding that has been validated shows the verdict in place of "open".
-    const state = !f.decision && f.verdict ? [`● ${f.verdict}`, f.verdict === 'confirmed' ? 'green' : 'amber'] : [label, style];
+    const said = f.by === 'codeql' ? CALL[f.verdict] : f.verdict;
+    const state = !f.decision && f.verdict ? [`● ${said}`, { confirmed: 'green', rejected: 'dim' }[f.verdict] ?? 'amber'] : [label, style];
     left.push([mark, [` ${f.file.split('/').at(-1)}:${f.startLine}  `, 'dim', target], [...state, target]]);
     if (on) to = left.length;
     if (!compact) left.push([]);
@@ -177,7 +180,7 @@ export function codeColumns(data, code, widths, height, tick, compact = false) {
   if (f) {
     const [label, style] = STATUS[f.decision ?? 'open'];
     para(f.title, 'bold');
-    right.push([[` ${f.severity.toUpperCase()} `, `${f.severity}Bar`], [f.by === 'codeql' ? ' CodeQL' : f.threat ? ` threat ${f.threat}${f.by === 'model' ? ' · by model' : ''}` : ' file review', 'purple']]);
+    right.push([[` ${f.severity.toUpperCase()} `, `${f.severity}Bar`], [f.by === 'codeql' ? (f.query?.startsWith('ai/') ? ' CodeQL · query written by AI' : ' CodeQL') : f.threat ? ` threat ${f.threat}${f.by === 'model' ? ' · by model' : ''}` : ' file review', 'purple']]);
     para(`${file} lines ${f.startLine}-${f.endLine}`, 'blue');
     right.push([[label, style], ['  ·  from reading code, not tested', 'dim']]);
     head('WHY IT MATTERS');
@@ -192,7 +195,12 @@ export function codeColumns(data, code, widths, height, tick, compact = false) {
     }
     if (f.verdict || f.also) {
       head('VALIDATION', f.verdict === 'confirmed' ? 'greenBold' : 'high');
-      if (f.verdict) para(f.verdict === 'confirmed' ? 'Confirmed by the AI (it may be wrong).' : 'Unproven: check this one yourself.');
+      if (f.taint) {
+        para(`${{ confirmed: 'TRUE POSITIVE', rejected: 'FALSE POSITIVE', unproven: 'NEEDS REVIEW' }[f.verdict]}, by the AI (it may be wrong).${f.verdict === 'rejected' ? ' Press f to dismiss it.' : ''}`);
+        para(`Source: ${f.taint.source} (${f.taint.control})`);
+        para(`Check on the path: ${f.taint.sanitizer || 'none'}`);
+        if (f.taint.proof) para(`Safe because of: ${f.taint.proof}`);
+      } else if (f.verdict) para(f.verdict === 'confirmed' ? 'Confirmed by the AI (it may be wrong).' : 'Unproven: check this one yourself.');
       if (f.also) para(`Found independently by ${f.also} too.`, 'green');
     }
     if (f.note) {

@@ -109,7 +109,7 @@ function progressLines(p, w, tick) {
   const size = Math.max(10, Math.min(30, w - 40));
   const done = p.total ? Math.round((p.n / p.total) * size) : 0;
   const agents = Object.entries(p.agents ?? {});
-  const what = (a) => `${a.pass && a.stage > 5 ? `${a.pass} · ` : ''}${a.round ? `round ${a.round} · ` : ''}${a.doing}`;
+  const what = (a) => `${a.pass && a.stage > 4 ? `${a.pass} · ` : ''}${a.round ? `round ${a.round} · ` : ''}${a.doing}`;
   return [
     [[` ${SPIN[tick % SPIN.length]} `, 'amber'], [p.stage ? `step ${p.stage}/${p.steps ?? p.stage} ${p.pass}  ` : '', 'bold'], ['█'.repeat(done), 'teal'], ['░'.repeat(size - done), 'dim'], [p.total ? `  ${p.n}/${p.total} done` : '', 'bold']],
     // Design, assets and actors build on each other, so one agent does those alone.

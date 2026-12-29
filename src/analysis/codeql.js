@@ -10,7 +10,17 @@ import { redact } from '../shared/redact.js';
 
 const LANGUAGES = { javascript: /\.(m?[jt]sx?|c[jt]s)$/i, python: /\.py$/i };
 const MAX_FILES = 5000;
-const MAX_ALERTS = 100;
+const MAX_ALERTS = 500;
+const MAX_STEPS = 12; // of one data flow path, half from each end
+
+// Every security query in the pack that is filed under a CWE, experimental ones included. That is far
+// more than CodeQL's usual suites, and noisier: each alert is judged afterwards.
+export const allCwe = (language) => `- queries: .
+  from: codeql/${language}-queries
+- include:
+    kind: [problem, path-problem]
+    tags contain all: [security, /external\\/cwe\\/.*/]
+`;
 export const languageOf = (file) => Object.keys(LANGUAGES).find((l) => LANGUAGES[l].test(file)) ?? null;
 
 const runnable = (p) => {
@@ -32,7 +42,7 @@ const run = (bin, args, { signal, onAbort, timeout = 600_000 }) => new Promise((
   signal?.throwIfAborted();
   const child = spawn(bin, args, { detached: true, stdio: ['ignore', 'ignore', 'pipe'], env: { PATH: process.env.PATH, HOME: process.env.HOME } });
   let tail = '';
-  child.stderr.on('data', (d) => { tail = (tail + d).slice(-2000); });
+  child.stderr.on('data', (d) => { tail = (tail + d).slice(-6000); });
   const kill = () => { try { process.kill(-child.pid, 'SIGKILL'); } catch { /* already gone */ } };
   const stop = () => { kill(); onAbort?.(); };
   const timer = setTimeout(kill, timeout);
@@ -43,7 +53,7 @@ const run = (bin, args, { signal, onAbort, timeout = 600_000 }) => new Promise((
     err ? reject(err) : resolve();
   };
   child.on('error', done);
-  child.on('close', (code) => done(code === 0 ? null : signal?.aborted ? signal.reason : new Error(`CodeQL failed: ${clean(tail).trim().split('\n').at(-1)?.slice(0, 200) || `exit ${code}`}`)));
+  child.on('close', (code) => done(code === 0 ? null : signal?.aborted ? signal.reason : Object.assign(new Error(`CodeQL failed: ${clean(tail).trim().split('\n').at(-1)?.slice(0, 200) || `exit ${code}`}`), { output: clean(tail) })));
 });
 
 // One build at a time: the start-up build and a scan would otherwise write the same database.
@@ -95,7 +105,7 @@ async function build(root, files, readLines, { signal, find = findCodeql, dir = 
       fs.rmSync(database, { recursive: true, force: true });
       fs.renameSync(building, database);
       fs.writeFileSync(stampFile, stamp);
-      fs.rmSync(`${database}.sarif`, { force: true });
+      fs.rmSync(`${database}.all-cwe.sarif`, { force: true });
       result.built.push(language);
     } finally {
       tidy();
@@ -130,15 +140,16 @@ export function readSarif(sarif, files, readLines) {
       if (!at) return [];
       const rule = rules.get(result.ruleId);
       const score = Number(rule?.properties?.['security-severity'] ?? 5);
-      const flow = (result.codeFlows?.[0]?.threadFlows?.[0]?.locations ?? []).map((l) => place(l.location)).filter(Boolean)
-        .map((s) => `${s.file}:${s.line}  ${line(s.file, s.line)}`)
-        .filter((s, i, all) => s !== all[i - 1]); // several steps on one line read as one
+      // The way the tainted value travels, from where it comes in to where it is used.
+      const steps = (result.codeFlows?.[0]?.threadFlows?.[0]?.locations ?? []).map((l) => place(l.location)).filter(Boolean)
+        .filter((s, i, all) => !i || s.file !== all[i - 1].file || s.line !== all[i - 1].line); // several steps on one line read as one
+      const path = steps.length > MAX_STEPS ? [...steps.slice(0, MAX_STEPS / 2), ...steps.slice(-MAX_STEPS / 2)] : steps;
       return [{
         ...at, rule: clean(String(result.ruleId)), title: clean(String(rule?.shortDescription?.text ?? result.ruleId)).slice(0, 80),
         message: clean(String(result.message?.text ?? '').replace(/\[([^\]]*)\]\(\d+\)/g, '$1')).slice(0, 500),
         severity: score >= 9 ? 'critical' : score >= 7 ? 'high' : score >= 4 ? 'medium' : 'low',
         cwes: (rule?.properties?.tags ?? []).map((t) => Number(/cwe-0*(\d+)/.exec(t)?.[1])).filter(Boolean),
-        flow: flow.length > 8 ? [...flow.slice(0, 4), ...flow.slice(-4)] : flow,
+        path, flow: path.map((s) => `${s.file}:${s.line}  ${line(s.file, s.line)}`),
       }];
     });
   });
@@ -152,12 +163,14 @@ export async function analyzeCodeql(root, files, readLines, { signal, find = fin
   const found = { alerts: [], languages: [], missing: made.missing, failed: [] };
   for (const language of [...made.built, ...made.reused]) {
     const database = path.join(dir, language);
-    const sarif = `${database}.sarif`;
+    const sarif = `${database}.all-cwe.sarif`;
     try {
       if (!fs.existsSync(sarif)) {
         const partial = `${sarif}.${process.pid}`;
+        const suite = path.join(dir, `${language}-all-cwe.qls`);
+        fs.writeFileSync(suite, allCwe(language));
         // "local" also treats command line arguments, files and the environment as outside input.
-        await inTurn(() => run(find(language), ['database', 'analyze', database, `codeql/${language}-queries:codeql-suites/${language}-security-extended.qls`,
+        await inTurn(() => run(find(language), ['database', 'analyze', database, suite,
           '--format=sarif-latest', `--output=${partial}`, '--threads=2', '--no-download', '--threat-model=local'], { signal, timeout: 1_200_000, onAbort: () => fs.rmSync(partial, { force: true }) }));
         fs.renameSync(partial, sarif);
       }
@@ -168,6 +181,38 @@ export async function analyzeCodeql(root, files, readLines, { signal, find = fin
       found.failed.push(`${language}: ${err.message}`);
     }
   }
+  // The catch-all "data reaches an outside library" says nothing where a query has already said what is wrong.
+  const vague = (a) => a.rule.endsWith('/untrusted-data-to-external-api');
+  const named = new Set(found.alerts.filter((a) => !vague(a)).map((a) => `${a.file}:${a.line}`));
+  const seen = new Set();
+  found.alerts = found.alerts.filter((a) => !vague(a) || (!named.has(`${a.file}:${a.line}`) && !seen.has(`${a.file}:${a.line}`) && seen.add(`${a.file}:${a.line}`)));
+  found.dropped = Math.max(0, found.alerts.length - MAX_ALERTS);
   found.alerts = found.alerts.sort((a, b) => ORDER.indexOf(a.severity) - ORDER.indexOf(b.severity)).slice(0, MAX_ALERTS);
   return found;
+}
+
+// Compiles and runs one query that is not from the published set, against a database already built.
+// An error in the query is thrown with `compile` set to what the compiler said.
+export function runQuery(root, language, ql, files, readLines, { signal, find = findCodeql, dir = databaseDir(root) } = {}) {
+  return inTurn(async () => {
+    const bin = find(language);
+    const pack = path.join(dir, 'written', language);
+    fs.mkdirSync(pack, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(path.join(pack, 'qlpack.yml'), `name: minutes/written-${language}\nversion: 0.0.0\ndependencies:\n  codeql/${language}-all: "*"\n`);
+    // Named after its text, so results of an earlier query are never taken for this one's.
+    const file = path.join(pack, `q-${createHash('sha256').update(ql).digest('hex').slice(0, 12)}.ql`);
+    fs.writeFileSync(file, ql);
+    // The libraries come with CodeQL itself; nothing is downloaded.
+    const libraries = `--additional-packs=${path.join(path.dirname(fs.realpathSync(bin)), 'qlpacks')}`;
+    try {
+      await run(bin, ['query', 'compile', file, libraries, '--threads=2'], { signal, timeout: 300_000 });
+    } catch (err) {
+      signal?.throwIfAborted();
+      const said = (err.output ?? '').split('\n').filter((l) => /^(ERROR|WARNING: .*cannot)/.test(l)).join('\n').replaceAll(pack + path.sep, '').slice(0, 1500);
+      throw Object.assign(err, { compile: said || err.message });
+    }
+    const sarif = `${file}.sarif`;
+    await run(bin, ['database', 'analyze', path.join(dir, language), file, libraries, '--format=sarif-latest', `--output=${sarif}`, '--threads=2', '--no-download', '--threat-model=local'], { signal, timeout: 600_000 });
+    return readSarif(JSON.parse(fs.readFileSync(sarif, 'utf8')), files, readLines);
+  });
 }

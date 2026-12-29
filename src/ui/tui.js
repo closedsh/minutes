@@ -185,7 +185,7 @@ export function runTui(data, { onChange = () => {}, onCodeChange = () => {}, onM
         draw();
         const stats = await runPipeline({
           ask: (text, schema) => { prompt(); return scanner.ask(text, schema, controller.signal, token, prefs); },
-          files, readLines: scanner.readLines, knowledge: scanner.knowledge, memory: scanner.memory, codeql: prefs.codeql ? scanner.analyze : undefined, force, signal: controller.signal, model: scanner.model(prefs), agents: progress.limit,
+          files, readLines: scanner.readLines, knowledge: scanner.knowledge, memory: scanner.memory, codeql: prefs.codeql ? scanner.analyze : undefined, query: prefs.codeql ? scanner.query : undefined, force, signal: controller.signal, model: scanner.model(prefs), agents: progress.limit,
           current: () => state.data,
           apply: (next) => { keep(next); state = { ...state, data: next }; onData(next); draw(); },
           onStep: step,

@@ -4,6 +4,7 @@ import { buildGraph, mermaid, isSource } from '../analysis/graph.js';
 import { callsOf } from '../analysis/knowledge.js';
 import { applyAlerts, triage, reachedThrough } from './alerts.js';
 import { designThreats } from './threats.js';
+import { writeQueries } from './write-queries.js';
 import { buildDfd } from './dfd.js';
 import { validate, corroborate } from './validate.js';
 import { fileContext, loadBrief, relatedCode } from './context.js';
@@ -12,7 +13,7 @@ import { pool } from '../shared/pool.js';
 import { hashOf } from '../shared/hash.js';
 import { llmScan, REVIEWABLE, shape, object, oneOf, text, ACTORS, ASSETS } from './model-review.js';
 
-export const STEPS = ['code graphs', 'CodeQL', 'design (HLD)', 'assets', 'threat actors', 'detailed design (LLD)', 'data flow diagram', 'code review', 'validation', 'threats'];
+export const STEPS = ['code graphs', 'design (HLD)', 'assets', 'threat actors', 'detailed design (LLD)', 'data flow diagram', 'AI code review', 'AI validation', 'CodeQL code review', 'threats'];
 const MAX_LLD = 20;
 const MAX_FILES = 30;
 const list = (items, max = 8) => ({ type: 'array', maxItems: max, items });
@@ -38,7 +39,7 @@ async function design({ ask, files, readLines, onStep, onEvent, signal, agents, 
   const found = [];
   let read = 0;
   await pool(files, agents, async (file, i, agent) => {
-    step(3, 'reading what it does', { agent, n: read, total: files.length, file });
+    step(2, 'reading what it does', { agent, n: read, total: files.length, file });
     try {
       let lines;
       try { lines = readLines(file); } catch { return; }
@@ -61,7 +62,7 @@ async function design({ ask, files, readLines, onStep, onEvent, signal, agents, 
     }
   });
   const notes = found.filter(Boolean); // in file order, whichever agent finished first
-  step(3, 'writing the high level design');
+  step(2, 'writing the high level design');
   const summary = notes.map((n) => `- ${n.file}: ${n.purpose} Input: ${n.inputs}. Data: ${n.data}.`).join('\n').slice(0, 14_000);
   const names = notes.map((n) => n.file);
   const hld = await request(ask, `${brief ? `${brief}\n\n` : ''}These are the files of one project:\n${summary}\n${wiring ? `\nCalls between files: ${wiring}\n` : ''}\nAs a security architect, write its high level design for a threat model: what it is for, its components, every way outside input gets in, where data is kept, what it calls, and each trust boundary as "less trusted > more trusted". Use only what is shown here.`,
@@ -76,14 +77,14 @@ async function design({ ask, files, readLines, onStep, onEvent, signal, agents, 
     wiring && `Calls between files: ${wiring}`].filter(Boolean).join('\n');
 
   // 3. What is worth taking.
-  step(4, 'listing what is worth protecting');
+  step(3, 'listing what is worth protecting');
   const assets = named((await request(ask, `${about}\n\nFiles:\n${summary.slice(0, 6000)}\n\nList the assets an attacker would want from this project. An asset is data, a secret or a system with value, such as customer records, a password, an API key, the database or the server. A feature, function or library is not an asset.`,
     object({ assets: list(object({ name: text, sensitivity: text, location: text })) }),
     { assets: [{ name: '<asset>', sensitivity: '<how sensitive>', location: '<where it lives>' }] })).assets, 'MD', ['sensitivity', 'location']);
   onEvent({ type: 'step', text: `Assets: ${assets.map((a) => a.name).join(', ') || 'none named'}` });
 
   // 4. Who would want it.
-  step(5, 'listing who would attack');
+  step(4, 'listing who would attack');
   const actors = named((await request(ask, `${about}\nAssets: ${assets.map((a) => a.name).join(', ')}\n\nList the threat actors: who would attack this project, what they want and what access they start with. Name each by who they are, such as "external attacker", "authenticated user" or "malicious insider", never by the attack they use.`,
     object({ actors: list(object({ name: text, goal: text, access: text, skill: oneOf(['Low', 'Medium', 'High']) }), 6) }),
     { actors: [{ name: '<who>', goal: '<what they want>', access: '<what they start with>', skill: 'Low | Medium | High' }] })).actors, 'MA', ['goal', 'access', 'skill']);
@@ -98,7 +99,7 @@ async function design({ ask, files, readLines, onStep, onEvent, signal, agents, 
   const detail = {};
   let drawn = 0;
   await pool(deep, agents, async (n, i, agent) => {
-    step(6, 'drawing its functions and data flows', { agent, n: drawn, total: deep.length, file: n.file });
+    step(5, 'drawing its functions and data flows', { agent, n: drawn, total: deep.length, file: n.file });
     try {
       const code = readLines(n.file).map((l, at) => `${at + 1}: ${redact(l)}`).join('\n').slice(0, 6000);
       const d = await request(ask, `Overview: ${short(hld.overview, 400)}\nTrust boundaries: ${(hld.trust_boundaries ?? []).join('; ')}\n${facts(n)}\n${callsOf(knowledge, n.file)}\n\nFile ${n.file}:\n${code}\n\nWrite the low level design of this file for a security review. For each function that handles outside input or sensitive data say what it takes in, what it checks before using it, and what dangerous thing it does with it. Then list how data flows from input to effect, and which controls are missing.`,
@@ -175,7 +176,7 @@ function dropModelResults(data) {
   return same ? data : { ...data, findings: kept, threats, codeResults };
 }
 
-export async function runPipeline({ ask, files, readLines, current, apply, onStep = () => {}, onEvent = () => {}, force = false, signal, model = '', agents = 1, knowledge: build, codeql, memory }) {
+export async function runPipeline({ ask, files, readLines, current, apply, onStep = () => {}, onEvent = () => {}, force = false, signal, model = '', agents = 1, knowledge: build, codeql, query, memory }) {
   if (memory) ask = memory.remember(ask, model);
   const cleaned = dropModelResults(dropPatternResults(current()));
   if (cleaned !== current()) apply(cleaned);
@@ -216,23 +217,7 @@ export async function runPipeline({ ask, files, readLines, current, apply, onSte
     }
   }
 
-  // 2. CodeQL's security queries. Its alerts are shown at once; the model looks at them later.
   let analysed = { alerts: [], languages: [] };
-  if (source.length && codeql) {
-    step(2, 'running the security queries');
-    try {
-      analysed = await codeql(files, readLines, { signal });
-      for (const problem of analysed.failed ?? []) onEvent({ type: 'step', text: problem });
-      if (analysed.languages.length) {
-        apply(applyAlerts(current(), analysed, readLines));
-        onEvent({ type: 'step', text: `CodeQL (${analysed.languages.join(', ')}): ${analysed.alerts.length} alert(s).` });
-      }
-      if (analysed.missing?.length) onEvent({ type: 'step', text: `CodeQL is not installed for ${analysed.missing.join(' and ')}.` });
-    } catch (err) {
-      signal?.throwIfAborted();
-      onEvent({ type: 'step', text: err.message });
-    }
-  }
   // The calls that cross files, for the design steps.
   const calls = picked.map((f) => callsOf(knowledge, f, 4)).filter(Boolean).join('. ').slice(0, 2500);
 
@@ -249,7 +234,7 @@ export async function runPipeline({ ask, files, readLines, current, apply, onSte
   const actors = own(mine.actors, 'MA', ACTORS);
   const assets = own(mine.assets, 'MD', ASSETS);
   // 7. The data flow diagram the threats are written from.
-  if (redesign || !current().dfd) await buildDfd({ ask, current, apply, knowledge, signal, onEvent, onStep: (s) => onStep({ ...s, stage: 7, pass: STEPS[6] }) });
+  if (redesign || !current().dfd) await buildDfd({ ask, current, apply, knowledge, signal, onEvent, onStep: (s) => onStep({ ...s, stage: 6, pass: STEPS[5] }) });
   // 8. AI code review: the model reads the code itself. It is not told what CodeQL or anything else found.
   const staged = (stage) => (s) => onStep(s.done ? s : { ...s, stage });
   const reach = (f) => reachedThrough(knowledge, f.file, f.startLine);
@@ -257,12 +242,36 @@ export async function runPipeline({ ask, files, readLines, current, apply, onSte
   const review = await llmScan({
     ask, files: files.filter((f) => REVIEWABLE.test(f)), readLines, current, apply, force, signal, agents, model: `${model}+review2`,
     context: (file) => [brief.text.slice(0, 700), blind(file), relatedCode(file, knowledge, readLines)].filter(Boolean).join('\n\n'),
-    onStep: staged(8), onEvent,
+    onStep: staged(7), onEvent,
   });
-  // 9. Validation: what the model raised, then CodeQL's alerts, then where the two agree.
-  if (analysed.languages.length) apply(applyAlerts(current(), analysed, readLines));
-  const validation = await validate({ ask, current, apply, readLines, context: blind, reach, agents, signal, onStep: staged(9), onEvent });
-  const checked = await triage({ ask, current, apply, context, reach, agents, signal, onStep: staged(9), onEvent });
+  // 8. Validation of what the model raised.
+  const validation = await validate({ ask, current, apply, readLines, context: blind, reach, agents, signal, onStep: staged(8), onEvent });
+  // 9. CodeQL code review, after the AI's own: its queries for every CWE, then each alert traced from
+  // source to sink and called true or false positive.
+  if (source.length && codeql) {
+    step(9, 'running the queries for every CWE');
+    try {
+      analysed = await codeql(files, readLines, { signal });
+      for (const problem of analysed.failed ?? []) onEvent({ type: 'step', text: problem });
+      // Then queries the model writes for this project. One already reported in the same place is not repeated.
+      if (query && analysed.languages.length) {
+        const made = await writeQueries({ ask, data: current(), languages: analysed.languages, run: (language, ql, options) => query(language, ql, files, readLines, options), signal, onEvent, onStep: (s) => step(9, s.doing) });
+        const known = new Set(analysed.alerts.map((a) => `${a.file}:${a.line}`));
+        analysed = { ...analysed, alerts: [...analysed.alerts, ...made.alerts.filter((a) => !known.has(`${a.file}:${a.line}`))] };
+        if (made.tried) onEvent({ type: 'step', text: `AI-written queries: ${made.ran} of ${made.tried} ran.` });
+      }
+      if (analysed.languages.length) {
+        apply(applyAlerts(current(), analysed, readLines));
+        onEvent({ type: 'step', text: `CodeQL (${analysed.languages.join(', ')}): ${analysed.alerts.length} alert(s).${analysed.dropped ? ` ${analysed.dropped} more, less severe, are not shown.` : ''}` });
+      }
+      if (analysed.missing?.length) onEvent({ type: 'step', text: `CodeQL is not installed for ${analysed.missing.join(' and ')}.` });
+    } catch (err) {
+      signal?.throwIfAborted();
+      onEvent({ type: 'step', text: err.message });
+    }
+  }
+  const checked = await triage({ ask, current, apply, context, reach, readLines, knowledge, agents, signal, onStep: staged(9), onEvent });
+  if (checked.truePositive + checked.falsePositive + checked.needsReview) onEvent({ type: 'step', text: `CodeQL alerts traced: ${checked.truePositive} true positive, ${checked.falsePositive} false positive, ${checked.needsReview} need review.` });
   apply(corroborate(current()));
   // 10. Threats, from the data flow diagram.
   if (redesign || !current().threats.some((t) => t.id.startsWith('D-'))) await designThreats({ ask, files: picked, current, apply, knowledge, brief: `${brief.text}${remembered}`, actors, assets, agents, signal, onStep: staged(10), onEvent });

@@ -106,6 +106,7 @@ function hotspots(data, s, w) {
     title('REMEDIATION'), ...split([{ name: 'done', n: status('done'), style: 'green', mark: '█' }, { name: 'in progress', n: status('doing'), style: 'blue', mark: '▓' },
       { name: 'to do', n: status('todo'), style: 'amber', mark: '▒' }, { name: 'risk kept', n: status('accepted'), style: 'dim', mark: '░' }], w), [],
     title('HOW FAR TO TRUST IT'), ...split([{ name: 'confirmed by AI', n: checked('confirmed'), style: 'green', mark: '█' }, { name: 'unproven', n: checked('unproven'), style: 'amber', mark: '▒' },
+      { name: 'false positive', n: checked('rejected'), style: 'dim', mark: '▒' },
       { name: 'not validated', n: s.real.filter((f) => !f.verdict).length, style: 'dim', mark: '░' }], w),
     ...wrap('Findings come from reading code. Nothing was run or tested.', w).map((t) => [[t, 'dim']])];
 }

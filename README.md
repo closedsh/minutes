@@ -206,3 +206,14 @@ uv run --with pillow scripts/screenshots.py      # make the images again
 ```
 
 [src/README.md](src/README.md) shows where the code is.
+
+## CodeQL code review
+
+After the AI review, minutes does a second review with CodeQL:
+
+1. It runs each published security query that has a CWE number, experimental queries included.
+2. The model writes more queries for your project. minutes compiles and runs them.
+3. The model follows each alert from the source of the data to where it is used. It calls the alert a **true positive**, a **false positive** or **needs review**.
+
+No alert is hidden. A false positive goes to the end of the list. Press `f` to dismiss it.
+The model can be wrong. This works for JavaScript, TypeScript and Python.

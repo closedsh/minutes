@@ -171,8 +171,10 @@ export function conform(value, schema) {
 
 // One structured answer. Models often wrap JSON in prose or a code fence, so only the object is read.
 export async function ask(prompt, schema, signal, onText, prefs) {
-  const { text } = await generate([{ role: 'user', content: prompt }], { prefs, signal, onText, format: schema, temperature: 0, limit: 900 });
-  return conform(JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1)), schema);
+  // A question may ask for a longer answer than usual. That is not part of the shape sent to the model.
+  const { maxTokens = 900, ...format } = schema;
+  const { text } = await generate([{ role: 'user', content: prompt }], { prefs, signal, onText, format, temperature: 0, limit: maxTokens });
+  return conform(JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1)), format);
 }
 
 // Where the models are listed. An OpenAI-style proxy lists them itself. Bedrock's runtime address does not,

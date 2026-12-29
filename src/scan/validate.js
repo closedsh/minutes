@@ -53,6 +53,6 @@ export function corroborate(data) {
     ...data,
     findings: data.findings.map((f) => (f.by === 'codeql' ? { ...f, also: model.some((m) => near(m, f)) ? 'the AI review' : '' } : f)),
     codeResults: Object.fromEntries(Object.entries(data.codeResults ?? {}).map(([file, r]) => [file, { ...r,
-      findings: r.findings.map((f) => (f.by !== 'model' ? f : codeql.some((c) => near(c, { ...f, file })) ? { ...f, also: 'CodeQL', verdict: 'confirmed' } : { ...f, also: '' })) }])),
+      findings: r.findings.map((f) => (f.by !== 'model' ? f : codeql.some((c) => c.verdict !== 'rejected' && near(c, { ...f, file })) ? { ...f, also: 'CodeQL', verdict: 'confirmed' } : { ...f, also: '' })) }])),
   };
 }

@@ -12,6 +12,8 @@ import { overviewColumns, summary, zoneOf } from '../src/ui/overview.js';
 import { markdown } from '../src/ui/markdown.js';
 import { listModels, listAddress } from '../src/model/model.js';
 import { pickerKey, openList, matches, fuzzy } from '../src/ui/model-picker.js';
+import { writeQueries, withHeader } from '../src/scan/write-queries.js';
+import { judge } from '../src/scan/alerts.js';
 import { createModelChat, withoutMarkers } from '../src/model/model.js';
 import { runTool } from '../src/model/tools.js';
 import { inView, paint } from '../src/ui/text.js';
@@ -39,7 +41,7 @@ import { textOf, mark } from '../src/ui/selection.js';
 import { copyText, encodeFor } from '../src/ui/clipboard.js';
 import { openMemory } from '../src/scan/memory.js';
 import { fileContext, projectContext, loadBrief, relatedCode } from '../src/scan/context.js';
-import { buildCodeql, codeqlSummary, readSarif } from '../src/analysis/codeql.js';
+import { buildCodeql, codeqlSummary, readSarif, allCwe } from '../src/analysis/codeql.js';
 import { applyAlerts, triage, reachedThrough } from '../src/scan/alerts.js';
 import { buildKnowledge, readGraph, callsOf, findGraphify } from '../src/analysis/knowledge.js';
 import { memoryArtifacts, artifactName, sarif, codeReport } from '../src/ui/artifacts.js';
@@ -502,7 +504,7 @@ test('the pipeline goes design, graph, assets, actors, then threats that use the
   const stages = [];
   const run = () => runPipeline({ ask, files: Object.keys(files), readLines: (f) => files[f], current: () => data, apply: (next) => { data = next; }, onStep: (s) => !s.done && stages.at(-1) !== s.stage && stages.push(s.stage), onEvent: (e) => seen.push(e) });
   await run();
-  assert.ok([3, 4, 5, 6, 7, 8, 9, 10].every((n) => stages.includes(n)));
+  assert.ok([2, 3, 4, 5, 6, 7, 8, 10].every((n) => stages.includes(n)));
   assert.deepEqual([data.codeResults['b.js'].findings[0].by, data.codeResults['b.js'].findings[0].verdict], ['model', 'confirmed']);
   assert.equal(data.hld.lld['a.js'].functions[0].name, 'run');
   assert.equal(data.hld.overview, 'A command runner.');
@@ -634,14 +636,16 @@ test('CodeQL alerts become findings and threats that the model explains but cann
   const reach = (f) => reachedThrough(knowledge, f.file, f.startLine);
   const ask = async (prompt) => {
     assert.match(prompt, /Reached through: handler\(\) in web\.py > run\(\) in app\.py/);
-    return { reason: 'looks safe', exploitable: false, fix: 'do not use a shell' };
+    assert.match(prompt, /2: SOURCE > def run\(request\):\n3: SINK >     os\.system/);
+    return { source: 'the request', source_control: 'outside input', sanitizer: 'none', proof: 'none', reason: 'looks safe', verdict: 'false_positive', fix: 'do not use a shell' };
   };
-  const options = { ask, current: () => data, apply: (next) => { data = next; }, context: () => '', reach };
-  assert.equal(await triage(options), 1);
-  assert.match(data.findings[0].note, /doubts/);
+  const options = { ask, current: () => data, apply: (next) => { data = next; }, context: () => '', reach, readLines };
+  // "Safe" with no line of code to show for it is not accepted.
+  assert.deepEqual(await triage(options), { truePositive: 0, falsePositive: 0, needsReview: 1 });
+  assert.match(data.findings[0].note, /needs review/);
   assert.match(data.findings[0].reach, /handler/);
   assert.equal(data.findings[0].fix, 'do not use a shell');
-  assert.equal(await triage(options), 0);
+  assert.deepEqual(await triage(options), { truePositive: 0, falsePositive: 0, needsReview: 0 });
   // A decision is kept when the alert goes away; an untouched alert is dropped.
   assert.equal(applyAlerts(data, { alerts: [], languages: ['python'] }, readLines).findings.length, 0);
   assert.equal(applyAlerts(data, { alerts: [], languages: [] }, readLines).findings.length, 1);
@@ -1027,4 +1031,36 @@ test('bold, selection style, colour and spacing can be chosen', () => {
     return at(2) - at(1);
   };
   assert.deepEqual([rows('comfortable'), rows('compact')], [3, 2]);
+});
+
+test('a false positive needs a line of code that makes it safe, and the queries cover every CWE', () => {
+  const lines = ['# this input is safe', 'name = int(request.args["n"])', 'run(name)'];
+  const call = (verdict, proof, source_control = 'outside input') => judge({ verdict, proof, source_control }, lines).verdict;
+  assert.equal(call('false_positive', 'name = int(request.args["n"])'), 'rejected');
+  assert.equal(call('false_positive', '# this input is safe'), 'unproven'); // a comment proves nothing
+  assert.equal(call('false_positive', 'name = escape(name)'), 'unproven'); // not in the code
+  assert.equal(call('true_positive', 'none'), 'confirmed');
+  assert.equal(call('true_positive', 'none', 'trusted value'), 'unproven');
+  assert.match(allCwe('python'), /from: codeql\/python-queries[\s\S]*tags contain all: \[security, \/external\\\/cwe\\\/\.\*\/\]/);
+});
+
+test('the model writes queries, and corrects one that does not compile', async () => {
+  const prompts = [];
+  const ask = async (prompt, schema) => {
+    prompts.push(prompt);
+    if (schema.properties.checks) return { checks: [{ name: 'Shell */ helper', cwe: 'CWE-78', severity: 'high', sink: 'run_shell, argument 0' }] };
+    return { query: '```ql\n/** @kind problem */\nimport python\nselect 1\n```' };
+  };
+  const ran = [];
+  const run = async (language, ql) => {
+    ran.push(ql);
+    if (ran.length === 1) throw Object.assign(new Error('no'), { compile: 'ERROR: could not resolve getArgument' });
+    return [{ file: 'a.py', line: 2, rule: 'ai/shell-helper' }];
+  };
+  const made = await writeQueries({ ask, data: { entries: [], exits: [] }, languages: ['python'], run });
+  assert.deepEqual([made.tried, made.ran, made.alerts.length], [1, 1, 1]);
+  assert.match(prompts.at(-1), /did not compile:\nERROR: could not resolve getArgument/);
+  // The header is ours: the model cannot close it early or change what kind of query it is.
+  assert.match(ran[1], /@kind path-problem[\s\S]*@id ai\/shell-helper[\s\S]*cwe-078\n \*\/\nimport python\nselect 1\n$/);
+  assert.equal(withHeader({ name: 'x*/', cwe: '', severity: '?' }, 'q').split('*/').length, 2);
 });
