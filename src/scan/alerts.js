@@ -1,10 +1,10 @@
 // The secure code review: CodeQL's alerts as findings and threats, and the model's view of each one. CodeQL decides what is
 // reported; a small model only explains it, so its doubts are shown but never hide an alert.
-import { redact } from './redact.js';
-import { pool } from './pool.js';
-import { hashOf } from './code-review.js';
-import { languageOf } from './codeql.js';
-import { object, oneOf, text, shape } from './llm-scan.js';
+import { redact } from '../shared/redact.js';
+import { pool } from '../shared/pool.js';
+import { hashOf } from '../shared/hash.js';
+import { languageOf } from '../analysis/codeql.js';
+import { object, oneOf, text, shape } from './model-review.js';
 import { statement, GOALS, PARTS } from './statement.js';
 
 const short = (s, n) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, n);

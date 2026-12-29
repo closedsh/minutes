@@ -14,36 +14,36 @@ async function main() {
   const { values, positionals } = parseArgs({ allowPositionals: true, options: { name: { type: 'string' }, help: { type: 'boolean', short: 'h' } } });
   if (values.help) return console.log(HELP);
   const [first = '.', second] = positionals;
-  const { runTui } = await import('../src/tui.js');
+  const { runTui } = await import('../src/ui/tui.js');
 
   if (first === 'demo') {
-    const { demo, demoFiles } = await import('../src/demo.js');
+    const { demo, demoFiles } = await import('../src/ui/demo.js');
     const contents = demoFiles();
-    const { demoCode } = await import('../src/code-review.js');
-    const { buildGraph } = await import('../src/graph.js');
-    const { memoryArtifacts } = await import('../src/artifacts.js');
+    const { demoCode } = await import('../src/ui/code-review.js');
+    const { buildGraph } = await import('../src/analysis/graph.js');
+    const { memoryArtifacts } = await import('../src/ui/artifacts.js');
     return runTui({ ...demo, artifacts: memoryArtifacts(), buildGraph: () => buildGraph(Object.keys(demoCode.graphSources), (f) => demoCode.graphSources[f]), files: Object.keys(contents).sort(), readFile: (file) => contents[file], codeResults: {} });
   }
 
   const headless = first === 'scan';
-  const { clean } = await import('../src/text.js');
+  const { clean } = await import('../src/ui/text.js');
   const dir = (headless ? second : first) ?? '.';
-  const { openScreenData } = await import('../src/screen.js');
+  const { openScreenData } = await import('../src/project/screen.js');
   const { data, repo, persist, persistCode, persistModel } = openScreenData(dir, { needModel: false });
   // A home folder or the disk root is rarely meant: it would read far more than one project.
   const tooBroad = repo.root === os.homedir() || repo.root === path.parse(repo.root).root;
 
   if (headless) {
     if (tooBroad) throw new Error('that is your whole home folder or disk; name a project folder');
-    const { writeReports } = await import('../src/artifacts.js');
-    const { runPipeline } = await import('../src/pipeline.js');
-    const { ask, idOf, agentsOf } = await import('../src/model.js');
-    const { loadSettings } = await import('../src/settings.js');
+    const { writeReports } = await import('../src/ui/artifacts.js');
+    const { runPipeline } = await import('../src/scan/pipeline.js');
+    const { ask, idOf, agentsOf } = await import('../src/model/model.js');
+    const { loadSettings } = await import('../src/project/settings.js');
     const prefs = loadSettings();
     if (prefs.apiUrl) console.error(clean(`Sending code to the proxy at ${prefs.apiUrl}.`));
-    const { buildKnowledge } = await import('../src/knowledge.js');
-    const { analyzeCodeql } = await import('../src/codeql.js');
-    const { openMemory } = await import('../src/memory.js');
+    const { buildKnowledge } = await import('../src/analysis/knowledge.js');
+    const { analyzeCodeql } = await import('../src/analysis/codeql.js');
+    const { openMemory } = await import('../src/scan/memory.js');
     let latest = { ...data, files: repo.list() };
     const save = () => { persistModel(latest); persist(latest); persistCode(latest); };
     const stats = await runPipeline({ ask: (prompt, schema) => ask(prompt, schema, undefined, undefined, prefs), model: idOf(prefs), agents: agentsOf(prefs), knowledge: buildKnowledge, memory: openMemory(repo.root), codeql: prefs.codeql ? (files, readLines, options) => analyzeCodeql(repo.root, files, readLines, options) : undefined, files: repo.list(), readLines: repo.readLines, current: () => latest, apply: (next) => { latest = next; save(); }, onStep: (s) => s.done || console.error(clean(`  step ${s.stage}/8 ${s.pass} ${s.agent ? `[agent ${s.agent}] ${s.file} ` : ''}· ${s.doing}`)), onEvent: (e) => e.type === 'step' && console.error(clean(e.text)) });
@@ -53,11 +53,11 @@ async function main() {
     return;
   }
 
-  const { createModelChat, ask, labelOf, idOf, agentsOf, testConnection } = await import('../src/model.js');
-  const { buildKnowledge } = await import('../src/knowledge.js');
-  const { inGit } = await import('../src/repo.js');
-  const { buildCodeql, analyzeCodeql } = await import('../src/codeql.js');
-  const { openMemory } = await import('../src/memory.js');
+  const { createModelChat, ask, labelOf, idOf, agentsOf, testConnection } = await import('../src/model/model.js');
+  const { buildKnowledge } = await import('../src/analysis/knowledge.js');
+  const { inGit } = await import('../src/project/repo.js');
+  const { buildCodeql, analyzeCodeql } = await import('../src/analysis/codeql.js');
+  const { openMemory } = await import('../src/scan/memory.js');
   const memory = openMemory(repo.root);
   let live = data;
   const chat = createModelChat({ repo, getData: () => live, memory });
@@ -69,7 +69,7 @@ async function main() {
 }
 
 main().catch(async (err) => {
-  const { clean } = await import('../src/text.js');
+  const { clean } = await import('../src/ui/text.js');
   console.error('minutes: ' + String(err.message).split('\n').map(clean).join('\n'));
   process.exitCode = 1;
 });

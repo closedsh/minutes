@@ -4,7 +4,7 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { clean } from './text.js';
+import { clean } from '../ui/text.js';
 
 const CODE = /\.(m?[jt]sx?|c[jt]s|py|go|rs|java|rb|php|c|h|cc|cpp|hpp|cs|kt|swift|scala|sh)$/i;
 const MAX_FILES = 500;

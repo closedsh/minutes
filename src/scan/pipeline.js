@@ -1,14 +1,14 @@
 // The model's work, in the order a person would threat model: design, code graph, assets,
 // attackers, then the code review and threats. Each step is given what the earlier ones found.
-import { buildGraph, mermaid, isSource } from './graph.js';
-import { callsOf } from './knowledge.js';
+import { buildGraph, mermaid, isSource } from '../analysis/graph.js';
+import { callsOf } from '../analysis/knowledge.js';
 import { applyAlerts, triage, reachedThrough } from './alerts.js';
 import { designThreats } from './threats.js';
 import { fileContext, loadBrief, relatedCode } from './context.js';
-import { redact } from './redact.js';
-import { pool } from './pool.js';
-import { hashOf } from './code-review.js';
-import { llmScan, REVIEWABLE, shape, object, oneOf, text, ACTORS, ASSETS } from './llm-scan.js';
+import { redact } from '../shared/redact.js';
+import { pool } from '../shared/pool.js';
+import { hashOf } from '../shared/hash.js';
+import { llmScan, REVIEWABLE, shape, object, oneOf, text, ACTORS, ASSETS } from './model-review.js';
 
 export const STEPS = ['code graphs', 'CodeQL', 'design (HLD)', 'assets', 'threat actors', 'detailed design (LLD)', 'code review', 'threats'];
 const MAX_LLD = 20;

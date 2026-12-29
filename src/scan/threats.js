@@ -1,11 +1,11 @@
 // Threats that no CodeQL alert shows, such as a missing login or rate limit. They are written from the
 // design and the knowledge graph: what comes in, who calls whom, and what leaves.
-import { pool } from './pool.js';
-import { hashOf } from './code-review.js';
-import { object, oneOf, text, shape } from './llm-scan.js';
-import { STRIDE } from './schema.js';
+import { pool } from '../shared/pool.js';
+import { hashOf } from '../shared/hash.js';
+import { object, oneOf, text, shape } from './model-review.js';
+import { STRIDE } from '../project/schema.js';
 import { statement, GOALS, PARTS } from './statement.js';
-import { callsOf } from './knowledge.js';
+import { callsOf } from '../analysis/knowledge.js';
 
 const SEVERITY = ['critical', 'high', 'medium', 'low'];
 const short = (s, n = 200) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, n);

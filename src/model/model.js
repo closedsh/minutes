@@ -1,10 +1,10 @@
 // The model behind the app. With no URL in SETTINGS it is the local one, served by Ollama.
 // With a URL it is that LiteLLM proxy (or anything else speaking the OpenAI chat format).
-import { fileContext, projectContext } from './context.js';
+import { fileContext, projectContext } from '../scan/context.js';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { redact } from './redact.js';
+import { redact } from '../shared/redact.js';
 
 export const MODEL = 'qwen2.5-coder:7b';
 const KEEP = '10m'; // loading takes seconds, so do not do it for every question

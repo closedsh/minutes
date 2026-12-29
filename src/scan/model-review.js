@@ -1,9 +1,9 @@
 // The model's own code review: it reads every line, with what is known about the rest of the project.
 // A small model invents things, so it is kept on a short lead: small chunks, forced JSON, only lines
 // that exist, and a second opinion. Also holds what every question to the model is built from.
-import { redact } from './redact.js';
-import { pool } from './pool.js';
-import { hashOf } from './code-review.js';
+import { redact } from '../shared/redact.js';
+import { pool } from '../shared/pool.js';
+import { hashOf } from '../shared/hash.js';
 
 export const REVIEWABLE = /\.([mc]?[jt]s|[jt]sx|py|go|java|rb|php|cs|rs|kt|swift|c|cc|cpp|sh)$/i;
 const CHUNK = 50;

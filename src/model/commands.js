@@ -1,9 +1,9 @@
-import { openRepo } from './repo.js';
-import { load, save } from './store.js';
-import { StoredModel } from './schema.js';
-import { mergeReview } from './merge.js';
+import { openRepo } from '../project/repo.js';
+import { load, save } from '../project/store.js';
+import { StoredModel } from '../project/schema.js';
+import { mergeReview } from '../scan/merge.js';
 import { createClient, buildThreatModel, reviewThreat } from './ai.js';
-import { clean } from './text.js';
+import { clean } from '../ui/text.js';
 
 const progress = (name, input) => console.error(clean(`  ${name} ${input.path ?? input.text ?? ''}`));
 

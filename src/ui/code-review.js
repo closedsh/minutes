@@ -1,13 +1,11 @@
 // The SECURE CODE REVIEW tab: findings, then files and code, then details. No terminal access here.
-import { redact } from './redact.js';
-import { createHash } from 'node:crypto';
+import { redact } from '../shared/redact.js';
+import { hashOf } from '../shared/hash.js';
 import { fit, wrap } from './text.js';
 import { highlight } from './highlight.js';
 
 const STATUS = { accepted: ['✓ accepted', 'green'], false_positive: ['✗ false positive', 'dim'], open: ['● open', 'amber'] };
 const SPIN = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏';
-
-export const hashOf = (lines) => createHash('sha256').update(lines.join('\n')).digest('hex');
 
 // `column` is the focus: 0 findings, 1 files, 2 code, 3 details.
 export const newCodeReview = () => ({ file: null, pick: 0, column: 0, scroll: 0, detail: 0, busy: null, note: '' });

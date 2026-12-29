@@ -5,8 +5,8 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { clean } from './text.js';
-import { redact } from './redact.js';
+import { clean } from '../ui/text.js';
+import { redact } from '../shared/redact.js';
 
 const LANGUAGES = { javascript: /\.(m?[jt]sx?|c[jt]s)$/i, python: /\.py$/i };
 const MAX_FILES = 5000;

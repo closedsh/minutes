@@ -3,7 +3,7 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { configDir } from './settings.js';
+import { configDir } from '../project/settings.js';
 
 const MAX_ANSWERS = 2000;
 const hash = (s) => createHash('sha256').update(s).digest('hex');

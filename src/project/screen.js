@@ -1,7 +1,7 @@
 import { openRepo } from './repo.js';
 import { load, save, artifactStore } from './store.js';
-import { artifactName } from './artifacts.js';
-import { buildGraph } from './graph.js';
+import { artifactName } from '../ui/artifacts.js';
+import { buildGraph } from '../analysis/graph.js';
 import { StoredModel } from './schema.js';
 
 export function openScreenData(dir, { needModel = true } = {}) {

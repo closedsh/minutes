@@ -7,7 +7,7 @@ import { newModel, modelKey, modelColumns, findingFor, follow, setSection, setPo
 import { newGraphs, graphKey, graphColumns, selectNode } from './graph-view.js';
 import { newArtifacts, artifactKey, artifactColumns, allFindings } from './artifacts.js';
 import { newCodeReview, codeKey, codeColumns, codeFinding, selectFile, selectFinding, openFile, visualColumn, focusFor } from './code-review.js';
-import { SETTINGS, DEFAULTS, show, checkValue } from './settings.js';
+import { SETTINGS, DEFAULTS, show, checkValue } from '../project/settings.js';
 import { clean } from './text.js';
 
 export const TABS = ['CHAT', 'THREAT MODEL', 'SECURE CODE REVIEW', 'GRAPHS', 'ARTIFACTS', 'OVERVIEW', 'SETTINGS', 'HELP'];

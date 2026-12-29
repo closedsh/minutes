@@ -1,5 +1,5 @@
 // The ARTIFACTS tab: reports made from your results, and where they are kept.
-import { knowledgeJson } from './knowledge.js';
+import { knowledgeJson } from '../analysis/knowledge.js';
 import { wrap, clean } from './text.js';
 import { highlight } from './highlight.js';
 

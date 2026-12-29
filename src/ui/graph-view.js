@@ -1,7 +1,7 @@
 // The GRAPHS tab. No terminal access here.
 import { wrap } from './text.js';
-import { mermaid } from './graph.js';
-import { INSTALL } from './knowledge.js';
+import { mermaid } from '../analysis/graph.js';
+import { INSTALL } from '../analysis/knowledge.js';
 
 export const newGraphs = () => ({ file: 0, column: 0, scroll: 0, depth: 2, graph: null, note: '', imports: false });
 

@@ -1,6 +1,6 @@
 // The THREAT MODEL tab: six linked sections over one set of data. No terminal access here.
 import { fit, wrap, clean, width } from './text.js';
-import { STRIDE } from './schema.js';
+import { STRIDE } from '../project/schema.js';
 
 export const SECTIONS = ['THREATS', 'ENTRY POINTS', 'EXIT POINTS', 'ACTORS', 'ASSETS', 'REMEDIATIONS'];
 const TYPES = ['threat', 'entry', 'exit', 'actor', 'asset', 'fix'];

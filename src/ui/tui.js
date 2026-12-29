@@ -1,19 +1,19 @@
 import readline from 'node:readline';
 import { initialState, update, render, click, selectedFinding, editKey, selectedText, CHAT, CODE, THREATS, GRAPHS } from './view.js';
 import { formKey, threatFor } from './threat-model.js';
-import { mergeReview } from './merge.js';
+import { mergeReview } from '../scan/merge.js';
 import { remediationPlan } from './artifacts.js';
-import { hashOf } from './code-review.js';
+import { hashOf } from '../shared/hash.js';
 import { chatKey, chatEvent } from './chat-view.js';
-import { runPipeline, STEPS } from './pipeline.js';
-import { INSTALL } from './knowledge.js';
-import { codeqlSummary } from './codeql.js';
+import { runPipeline, STEPS } from '../scan/pipeline.js';
+import { INSTALL } from '../analysis/knowledge.js';
+import { codeqlSummary } from '../analysis/codeql.js';
 import { writeReports } from './artifacts.js';
 import { newCodeReview } from './code-review.js';
 import { newGraphs } from './graph-view.js';
 import { createMouse, MOUSE_ON, MOUSE_OFF } from './mouse.js';
 import { copyText } from './clipboard.js';
-import { loadSettings, saveSetting, modelOf, SETTINGS } from './settings.js';
+import { loadSettings, saveSetting, modelOf, SETTINGS } from '../project/settings.js';
 
 export function runTui(data, { onChange = () => {}, onCodeChange = () => {}, onModelChange = () => {}, reviewer, threatReviewer, chat, model, session, modelName, scanner, testModel, onData = () => {} } = {}) {
   const { stdin, stdout } = process;

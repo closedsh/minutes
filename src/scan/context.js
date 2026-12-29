@@ -1,7 +1,7 @@
 // What the model is told. Every question about a file, and every chat reply, gets its context here,
 // most useful first, so what is cut to fit the model is what matters least.
-import { callsOf } from './knowledge.js';
-import { redact } from './redact.js';
+import { callsOf } from '../analysis/knowledge.js';
+import { redact } from '../shared/redact.js';
 
 const short = (s, n) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, n);
 const join = (parts, limit) => parts.filter(Boolean).join('\n').slice(0, limit);
