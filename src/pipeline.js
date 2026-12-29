@@ -9,6 +9,9 @@ import { llmScan, shape, object, oneOf, text, ACTORS, ASSETS } from './llm-scan.
 export const STEPS = ['design (HLD)', 'code graph', 'assets', 'threat actors', 'threats', 'code review'];
 const MAX_FILES = 30;
 const list = (items, max = 8) => ({ type: 'array', maxItems: max, items });
+// The lines the model may point at as a way in or out.
+const candidates = (lines) => [...new Set(lines.map((l) => redact(l).slice(0, 200).trim()).filter((l) => l.length > 8 && !/^(\/\/|#|\*|import )/.test(l)))].slice(0, 120);
+
 const short = (s, n = 200) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, n);
 
 // One retry, because a cut-off answer would otherwise lose a whole step.
@@ -28,11 +31,20 @@ async function design({ ask, files, readLines, onStep, onEvent, signal, agents }
   await pool(files, agents, async (file, i, agent) => {
     step(1, 'reading what it does', { agent, n: read, total: files.length, file });
     try {
-      let code;
-      try { code = readLines(file).map(redact).join('\n').slice(0, 6000); } catch { return; }
-      const note = await request(ask, `File ${file}:\n${code}\n\nWhat does this file do, where does its input come from, and what data does it touch?`,
-        object({ purpose: text, inputs: text, data: text }), { purpose: '<one sentence>', inputs: '<short>', data: '<short>' });
-      found[i] = { file, purpose: short(note.purpose), inputs: short(note.inputs, 120), data: short(note.data, 120) };
+      let lines;
+      try { lines = readLines(file); } catch { return; }
+      const code = lines.map(redact).join('\n').slice(0, 6000);
+      const real = candidates(lines);
+      const points = real.length ? list(object({ line: oneOf(real), name: text, data: text }), 5) : list(object({ line: text, name: text, data: text }), 0);
+      // Only lines that exist are kept, with their numbers.
+      const placed = (items) => (items ?? []).flatMap((x) => {
+        const at = lines.findIndex((l) => redact(l).slice(0, 200).trim() === x.line);
+        return at < 0 || !real.includes(x.line) || !short(x.name) ? [] : [{ name: short(x.name, 80), file, line: at + 1, code: x.line, data: short(x.data, 120) }];
+      });
+      const note = await request(ask, `File ${file}:\n${code}\n\nWhat does this file do, where does its input come from, and what data does it touch? Also list its entry points (lines where outside input comes in: routes, request fields, arguments, files or messages read) and its exit points (lines where data leaves: responses, database writes, network calls, files written, commands run, pages rendered).`,
+        object({ purpose: text, inputs: text, data: text, entry_points: points, exit_points: points }),
+        { purpose: '<one sentence>', inputs: '<short>', data: '<short>', entry_points: [{ line: '<the whole line, copied>', name: '<short name>', data: '<what comes in>' }], exit_points: [{ line: '<the whole line, copied>', name: '<short name>', data: '<what goes out>' }] });
+      found[i] = { file, purpose: short(note.purpose), inputs: short(note.inputs, 120), data: short(note.data, 120), entries: placed(note.entry_points), exits: placed(note.exit_points) };
     } catch (err) {
       if (!(err instanceof SyntaxError)) throw err;
     } finally {
@@ -73,7 +85,14 @@ async function design({ ask, files, readLines, onStep, onEvent, signal, agents }
   onEvent({ type: 'step', text: `Threat actors: ${actors.map((a) => a.name).join(', ') || 'none named'}` });
 
   const lines = (value) => (value ?? []).map((v) => short(v)).filter(Boolean);
+  const numbered = (key, prefix) => notes.flatMap((n) => n[key]).map((x, i) => ({ id: `${prefix}${i + 1}`, ...x }));
+  const entries = numbered('entries', 'EN');
+  const exits = numbered('exits', 'EX');
+  onEvent({ type: 'step', text: `Entry points: ${entries.length}. Exit points: ${exits.length}.` });
+
   return {
+    entries,
+    exits,
     hld: {
       overview: short(hld.overview, 800),
       components: (hld.components ?? []).map((c) => ({ name: short(c.name, 80), role: short(c.role), files: c.files ?? [] })),
@@ -99,7 +118,7 @@ function install(data, made) {
     const used = new Set(data.threats.flatMap((t) => [...(t.actors ?? []), ...(t.assets ?? [])]));
     return [...out, ...old.filter((o) => !out.includes(o) && used.has(o.id))];
   };
-  return { ...data, hld: made.hld, boundaries: made.boundaries.length ? made.boundaries : data.boundaries, actors: merge(data.actors, made.actors), assets: merge(data.assets, made.assets) };
+  return { ...data, hld: made.hld, entries: made.entries, exits: made.exits, boundaries: made.boundaries.length ? made.boundaries : data.boundaries, actors: merge(data.actors, made.actors), assets: merge(data.assets, made.assets) };
 }
 
 // Earlier versions also scanned with fixed patterns. Those results go, except ones you acted on.
@@ -113,7 +132,7 @@ function dropPatternResults(data) {
   return { ...data, findings, threats, actors: data.actors.filter(keep), assets: data.assets.filter(keep) };
 }
 
-export async function runPipeline({ ask, files, readLines, current, apply, onStep = () => {}, onEvent = () => {}, force = false, signal, model = '', agents = 1 }) {
+export async function runPipeline({ ask, files, readLines, current, apply, onStep = () => {}, onEvent = () => {}, force = false, signal, model = '', agents = 1, rounds = 1 }) {
   const cleaned = dropPatternResults(current());
   if (cleaned !== current()) apply(cleaned);
 
@@ -121,7 +140,7 @@ export async function runPipeline({ ask, files, readLines, current, apply, onSte
   const flagged = new Set(current().findings.map((f) => f.file));
   const source = files.filter(isSource).sort((a, b) => flagged.has(b) - flagged.has(a));
   const picked = source.slice(0, MAX_FILES);
-  const stamp = `${model}:${hashOf([...picked].sort().map((file) => { try { return `${file} ${hashOf(readLines(file))}`; } catch { return file; } }))}`;
+  const stamp = `${model}:v2:${hashOf([...picked].sort().map((file) => { try { return `${file} ${hashOf(readLines(file))}`; } catch { return file; } }))}`;
 
   let graph;
   if (picked.length && (force || current().hld?.stamp !== stamp)) {
@@ -142,7 +161,7 @@ export async function runPipeline({ ask, files, readLines, current, apply, onSte
   const mine = current();
   const own = (items, prefix, fallback) => { const found = items.filter((x) => x.id.startsWith(prefix)); return found.length ? found : fallback; };
   return llmScan({
-    ask, files: source, readLines, current, apply, force, signal, context, agents, model: `${model}+design`,
+    ask, files: source, readLines, current, apply, force, signal, context, agents, rounds, model: `${model}+design`,
     actors: own(mine.actors, 'MA', ACTORS), assets: own(mine.assets, 'MD', ASSETS),
     onStep: (s) => onStep(s.done ? s : { ...s, stage: s.pass === 'review' ? 6 : 5 }), onEvent,
   });

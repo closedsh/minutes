@@ -1,6 +1,15 @@
 export const demo = {
   repo: 'payments-api (made-up sample data)',
   boundaries: ['internet > API > database'],
+  entries: [
+    { id: 'EN1', name: 'Invoice lookup', file: 'api/invoices.py', line: 40, code: '@router.get("/invoices/{invoice_id}")', data: 'invoice_id from the URL' },
+    { id: 'EN2', name: 'Order search', file: 'api/orders.py', line: 19, code: 'def search(q: str,', data: 'search text from the query string' },
+    { id: 'EN3', name: 'Payment webhook', file: 'webhooks/verify.py', line: 7, code: 'def verify(body: bytes, header: str):', data: 'body and signature header' },
+  ],
+  exits: [
+    { id: 'EX1', name: 'Invoice returned', file: 'api/invoices.py', line: 47, code: 'return inv', data: 'the whole invoice' },
+    { id: 'EX2', name: 'Order query', file: 'api/orders.py', line: 22, code: 'return db.execute(text(sql)).all()', data: 'SQL sent to the database' },
+  ],
   reviewed: { T1: 'One weakness found.', T2: 'One weakness found.', T4: 'One weakness found.' },
   actors: [
     { id: 'A1', name: 'Outside user', goal: "Read other people's data", access: 'A normal account', skill: 'Low' },

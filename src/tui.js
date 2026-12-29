@@ -127,7 +127,7 @@ export function runTui(data, { onChange = () => {}, onCodeChange = () => {}, onM
         draw();
         const stats = await runPipeline({
           ask: (text, schema) => { prompt(); return scanner.ask(text, schema, controller.signal, token, prefs); },
-          files, readLines: scanner.readLines, force, signal: controller.signal, model: scanner.model(prefs), agents: progress.limit,
+          files, readLines: scanner.readLines, rounds: prefs.rounds, force, signal: controller.signal, model: scanner.model(prefs), agents: progress.limit,
           current: () => state.data,
           apply: (next) => { keep(next); state = { ...state, data: next }; onData(next); draw(); },
           onStep: step,
@@ -186,7 +186,7 @@ export function runTui(data, { onChange = () => {}, onCodeChange = () => {}, onM
       if (data === state.data) return;
       if (data.findings !== state.data.findings || data.reviewed !== state.data.reviewed) onChange(data);
       if (data.codeResults !== state.data.codeResults) onCodeChange(data);
-      if (['hld', 'boundaries', 'threats', 'actors', 'assets'].some((k) => data[k] !== state.data[k])) onModelChange(data);
+      if (['hld', 'boundaries', 'entries', 'exits', 'threats', 'actors', 'assets'].some((k) => data[k] !== state.data[k])) onModelChange(data);
     };
     const note = (text) => { state = { ...state, tm: { ...state.tm, busy: null, note: text } }; };
     const reviewThreatNow = async () => {

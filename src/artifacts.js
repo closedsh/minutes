@@ -91,7 +91,8 @@ export function hldReport(data) {
   const list = (title, items) => (items?.length ? [`## ${title}`, '', ...items.map((x) => `- ${x}`), ''] : []);
   return tidy([`# High level design: ${data.repo}`, '', 'Written by a local model from the source. Check it before relying on it.', '', h.overview, '',
     ...list('Components', h.components?.map((c) => `**${c.name}**: ${c.role} (${c.files.join(', ')})`)),
-    ...list('Entry points', h.entryPoints), ...list('Data stores', h.dataStores), ...list('External services', h.external), ...list('Trust boundaries', data.boundaries),
+    ...list('Entry points', data.entries?.length ? data.entries.map((e) => `${e.name}: ${e.data} (${e.file}:${e.line})`) : h.entryPoints),
+    ...list('Exit points', data.exits?.map((e) => `${e.name}: ${e.data} (${e.file}:${e.line})`)), ...list('Data stores', h.dataStores), ...list('External services', h.external), ...list('Trust boundaries', data.boundaries),
     ...list('Assets', data.assets?.map((a) => `${a.name}: ${a.sensitivity}, ${a.location}`)), ...list('Threat actors', data.actors?.map((a) => `${a.name}: ${a.goal} (${a.access})`)),
     '## Code graph', '', '```mermaid', ...h.graph.trimEnd().split('\n'), '```', '']);
 }

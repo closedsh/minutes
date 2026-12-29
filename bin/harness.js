@@ -43,7 +43,7 @@ async function main() {
     if (prefs.apiUrl) console.error(clean(`Sending code to the proxy at ${prefs.apiUrl}.`));
     let latest = { ...data, files: repo.list() };
     const save = () => { persistModel(latest); persist(latest); persistCode(latest); };
-    const stats = await runPipeline({ ask: (prompt, schema) => ask(prompt, schema, undefined, undefined, prefs), model: idOf(prefs), agents: agentsOf(prefs), files: repo.list(), readLines: repo.readLines, current: () => latest, apply: (next) => { latest = next; save(); }, onStep: (s) => s.done || console.error(clean(`  step ${s.stage}/6 ${s.pass} ${s.agent ? `[agent ${s.agent}] ${s.file} ` : ''}· ${s.doing}`)), onEvent: (e) => e.type === 'step' && console.error(clean(e.text)) });
+    const stats = await runPipeline({ ask: (prompt, schema) => ask(prompt, schema, undefined, undefined, prefs), model: idOf(prefs), agents: agentsOf(prefs), rounds: prefs.rounds, files: repo.list(), readLines: repo.readLines, current: () => latest, apply: (next) => { latest = next; save(); }, onStep: (s) => s.done || console.error(clean(`  step ${s.stage}/6 ${s.pass} ${s.agent ? `[agent ${s.agent}] ${s.file} ` : ''}· ${s.doing}`)), onEvent: (e) => e.type === 'step' && console.error(clean(e.text)) });
     writeReports(latest);
     console.log(`Model: ${stats.files} file(s), ${stats.rounds} round(s). Threats kept ${stats.threat.kept}/${stats.threat.proposed}, review findings kept ${stats.review.kept}/${stats.review.proposed}. Reports are in .harness/artifacts.`);
     return;

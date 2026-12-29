@@ -14,12 +14,13 @@ export const SETTINGS = [
   { key: 'steps', label: 'Steps per reply', values: [10, 25, 50], help: 'How many rounds of file reading one chat reply, or one subagent, may take.' },
   { key: 'subagents', label: 'Subagents', values: [true, false], help: 'Lets chat hand separate tasks to helpers that run side by side. Each one uses its own tokens.' },
   { key: 'agents', label: 'Scan agents', values: ['auto', 1, 2, 4, 8], help: 'How many files are worked on at once. auto is 4 with a proxy and 1 for the local model, which answers one request at a time.' },
+  { key: 'rounds', label: 'Rounds per file', values: [1, 3, 'all'], help: 'How often an agent asks about the same code before it moves on. all keeps asking until nothing new turns up, which is much slower.' },
   { key: 'session', label: 'Session name', type: 'text', persist: false, help: 'Shown at the bottom. Lasts until you quit. /rename in Chat does the same.' },
   { key: 'color', label: 'Colours', values: [true, false], help: 'NO_COLOR=1 turns colours off regardless.' },
   { key: 'mouse', label: 'Mouse', values: [true, false], help: 'Off lets you select text without holding Shift.' },
 ];
 
-export const DEFAULTS = { model: 'claude-opus-5-6', customModel: '', apiUrl: '', apiKey: '', effort: 'high', steps: 25, subagents: true, agents: 'auto', session: 'untitled', color: true, mouse: true };
+export const DEFAULTS = { model: 'claude-opus-5-6', customModel: '', apiUrl: '', apiKey: '', effort: 'high', steps: 25, subagents: true, agents: 'auto', rounds: 1, session: 'untitled', color: true, mouse: true };
 
 // Returns the value to store, or throws with a message for the user.
 export function checkValue(key, raw) {

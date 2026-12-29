@@ -22,7 +22,7 @@ export function openScreenData(dir, { needModel = true } = {}) {
     repo,
     data,
     persistCode: (next) => save(repo.root, 'code-review.json', { files: next.codeResults }),
-    persistModel: ({ hld, boundaries, actors, assets, threats }) => save(repo.root, 'threats.json', { hld, boundaries, actors, assets, threats }),
+    persistModel: ({ hld, boundaries, entries, exits, actors, assets, threats }) => save(repo.root, 'threats.json', { hld, boundaries, entries, exits, actors, assets, threats }),
     persist: (data) => save(repo.root, 'findings.json', { reviewed: data.reviewed, findings: data.findings }),
   };
 }

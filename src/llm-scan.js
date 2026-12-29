@@ -1,6 +1,6 @@
 // The threat model, driven by the model. A small model invents things, so the harness keeps it
 // on a short lead: small chunks, forced JSON, only lines that exist, and a second opinion.
-// Each chunk is asked again and again, without the lines already raised, until nothing is left.
+// Each chunk is asked once by default. With more rounds it is asked again, without the lines already raised.
 import { redact } from './redact.js';
 import { pool } from './pool.js';
 import { hashOf } from './code-review.js';
@@ -56,13 +56,13 @@ async function round(ask, pass, file, lines, from, tried, { about, actors, asset
 }
 
 // Loops one pass over a whole file until it stops turning up anything new.
-async function exhaust({ ask, pass, file, lines, skip, stats, signal, onStep, onEvent, known }) {
+async function exhaust({ ask, pass, file, lines, skip, stats, signal, onStep, onEvent, known, rounds }) {
   const found = [];
   const tried = new Set(skip);
   let failed = false;
   for (let from = 0; from < lines.length; from += CHUNK) {
     try {
-      for (let n = 1; n <= MAX_ROUNDS; n++) {
+      for (let n = 1; n <= rounds; n++) {
         signal?.throwIfAborted();
         onStep({ pass, round: n, doing: 'looking for more' });
         const claims = await round(ask, pass, file, lines, from, tried, known);
@@ -144,7 +144,7 @@ const flagged = (data, file, lines) => [...data.findings.filter((f) => f.file ==
 
 // Works through the files, reporting after each one. `current` and `apply` let you keep
 // deciding on findings while it runs. Unchanged files are skipped unless `force` is set.
-export async function llmScan({ ask, files, readLines, current, apply, onStep = () => {}, onEvent = () => {}, force = false, signal, model = '', context = () => '', actors = ACTORS, assets = ASSETS, agents = 1 }) {
+export async function llmScan({ ask, files, readLines, current, apply, onStep = () => {}, onEvent = () => {}, force = false, signal, model = '', context = () => '', actors = ACTORS, assets = ASSETS, agents = 1, rounds = 1 }) {
   // A different model reads every file again.
   const stamp = (lines) => `${model}:${hashOf(lines)}`;
   const todo = files.filter((f) => SOURCE.test(f)).flatMap((file) => {
@@ -158,7 +158,7 @@ export async function llmScan({ ask, files, readLines, current, apply, onStep = 
   // One agent per file. Results are written without waiting in between, so agents cannot undo each other.
   await pool(todo.slice(0, MAX_FILES), agents, async ({ file, lines }, i, agent) => {
     const known = { about: context(file), actors, assets };
-    const run = (pass, skip) => exhaust({ ask, pass, file, lines, skip, stats, signal, onEvent, known, onStep: (step) => onStep({ ...step, file, agent, n: finished, total: stats.files }) });
+    const run = (pass, skip) => exhaust({ ask, pass, file, lines, skip, stats, signal, onEvent, known, rounds: rounds === 'all' ? MAX_ROUNDS : rounds, onStep: (step) => onStep({ ...step, file, agent, n: finished, total: stats.files }) });
 
     const threats = await run('threat', []);
     let data = clear(current(), file, lines);
