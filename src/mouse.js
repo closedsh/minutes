@@ -1,11 +1,14 @@
 // Terminal mouse reports (SGR mode). Node's key decoder splits one click into many
 // "keypresses", so collect them here before they can act as commands.
-export const MOUSE_ON = '\x1b[?1000h\x1b[?1006h';
-export const MOUSE_OFF = '\x1b[?1006l\x1b[?1000l';
+export const MOUSE_ON = '\x1b[?1000h\x1b[?1002h\x1b[?1006h';
+export const MOUSE_OFF = '\x1b[?1006l\x1b[?1002l\x1b[?1000l';
 
 export function createMouse() {
   let report = null;
-  // Returns null for an ordinary key, otherwise {}, { click } or { wheel }.
+  let from = null; // where the left button went down
+  let dragged = false;
+  // Returns null for an ordinary key, otherwise {}, { wheel }, { click }, or { select, done } while dragging.
+  // A click counts when the button is let go without having moved, so dragging never presses anything.
   return (str, key) => {
     if (key?.sequence === '\x1b[<') {
       report = '';
@@ -21,6 +24,21 @@ export function createMouse() {
     report = null;
     if (ch !== 'M' && ch !== 'm') return null;
     if (button === 64 || button === 65) return { wheel: button === 64 ? 'up' : 'down' };
-    return ch === 'M' && button === 0 ? { click: { x, y } } : {};
+    if (ch === 'M' && button === 0) {
+      from = { x, y };
+      dragged = false;
+      return { press: true };
+    }
+    if (!from) return {};
+    // 32 is the left button held while the pointer moves.
+    if (ch === 'M' && button === 32) {
+      if (!dragged && x === from.x && y === from.y) return {};
+      dragged = true;
+      return { select: { from, to: { x, y } } };
+    }
+    if (ch !== 'm' || button !== 0) return {};
+    const start = from;
+    from = null;
+    return dragged ? { select: { from: start, to: { x, y } }, done: true } : { click: start };
   };
 }

@@ -4,7 +4,7 @@ import { highlight } from './highlight.js';
 
 export const newChat = () => ({ input: '', log: [], busy: false, scroll: 0, tokens: 0, pasting: false });
 
-const HELP = 'Ask about the code. /finding <question> attaches the finding selected on Review. /scan scans the folder again. /clear starts over. /rename <name> names the session. Esc stops a reply or goes back.';
+const HELP = 'Ask about the code. /finding <question> attaches the finding selected on Review. /scan scans the folder again. /clear starts over. /forget drops the scan memory. /rename <name> names the session. Esc stops a reply or goes back.';
 
 export function chatEvent(chat, event) {
   const last = chat.log.at(-1);
@@ -47,6 +47,7 @@ function submit(chat, finding) {
     chat.tokens = 0;
     return { clear: true };
   }
+  if (command === '/forget') return { forget: true };
   if (command === '/help') {
     chat.log.push({ kind: 'note', text: HELP });
     return null;

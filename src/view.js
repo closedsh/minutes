@@ -1,4 +1,5 @@
 // Screen logic: state in, lines of text out. No terminal access here.
+import { rangesOf, mark, textOf } from './selection.js';
 import { fit, spread, wrap, paint, width } from './text.js';
 import { highlight } from './highlight.js';
 import { newChat, chatLines } from './chat-view.js';
@@ -276,7 +277,7 @@ export function frame(state, cols, rowCount) {
     out.push([bar, ...shown.flatMap((_, c) => [...fit([[' ', ''], ...(blocks[c][i] ?? [])], widths[c]), bar])]);
   }
   out.push(rule('├', '┴', '┤'),
-    full(spread((state.edit ? [['Enter', 'save'], ['Esc', 'cancel'], ['Ctrl+U', 'clear']] : state.tab === THREATS ? threatHints(state) : state.local && state.tab === CODE ? [['r', 'rescan'], ...HINTS[CODE].slice(1)] : HINTS[state.tab])
+    full(spread((state.flash ? [['✓', state.flash]] : state.edit ? [['Enter', 'save'], ['Esc', 'cancel'], ['Ctrl+U', 'clear']] : state.tab === THREATS ? threatHints(state) : state.local && state.tab === CODE ? [['r', 'rescan'], ...HINTS[CODE].slice(1)] : HINTS[state.tab])
       .flatMap(([k, d]) => [[` ${k}`, 'tealBold'], [` ${d} `, 'dim']]), [[` ◈ ${state.settings.session} `, 'purple']], w)),
     [['╰' + '─'.repeat(w) + '╯', 'frame']]);
   return out;
@@ -284,8 +285,18 @@ export function frame(state, cols, rowCount) {
 
 export function render(state, cols, rowCount, { color = false } = {}) {
   if (cols < MIN_COLS || rowCount < MIN_ROWS) return [`Too small: need ${MIN_COLS}x${MIN_ROWS}. q quits.`.slice(0, cols)];
-  return frame(state, cols, rowCount).map((line) => paint(line, color));
+  const lines = frame(state, cols, rowCount);
+  if (state.selection) {
+    for (const { y, first, last } of rangesOf(plain(lines), state.selection.from, state.selection.to)) lines[y - 1] = mark(lines[y - 1], first, last);
+  }
+  // A selection is shown even with colours off.
+  return lines.map((line) => (color || !state.selection ? paint(line, color) : line.map(([t, style]) => (style === 'selected' ? paint([[t, style]]) : t)).join('')));
 }
+
+const plain = (lines) => lines.map((line) => line.map(([t]) => t).join(''));
+
+// The text a drag from one cell to another has selected.
+export const selectedText = (state, { from, to }, cols, rowCount) => textOf(plain(frame(state, cols, rowCount)), from, to);
 
 // What a left click at a 1-based cell does.
 export function click(state, { x, y }, cols, rowCount) {

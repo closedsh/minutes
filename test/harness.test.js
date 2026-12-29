@@ -7,7 +7,7 @@ import Anthropic from '@anthropic-ai/sdk';
 import { openRepo, inGit } from '../src/repo.js';
 import { load, save } from '../src/store.js';
 import { clean } from '../src/text.js';
-import { render, update, initialState, click, frame } from '../src/view.js';
+import { render, update, initialState, click, frame, selectedText } from '../src/view.js';
 import { createMouse } from '../src/mouse.js';
 import { redact } from '../src/redact.js';
 import http from 'node:http';
@@ -24,6 +24,10 @@ import { demoCode, hashOf } from '../src/code-review.js';
 import { reviewFile } from '../src/ai.js';
 import { buildGraph, mermaid } from '../src/graph.js';
 import { statement } from '../src/statement.js';
+import { textOf, mark } from '../src/selection.js';
+import { copyText, encodeFor } from '../src/clipboard.js';
+import { openMemory } from '../src/memory.js';
+import { fileContext, projectContext } from '../src/context.js';
 import { buildCodeql, codeqlSummary, readSarif } from '../src/codeql.js';
 import { applyAlerts, triage, reachedThrough } from '../src/alerts.js';
 import { buildKnowledge, readGraph, callsOf, findGraphify } from '../src/knowledge.js';
@@ -111,7 +115,17 @@ test('mouse clicks open tabs and pick findings', () => {
   const mouse = createMouse();
   mouse(undefined, { sequence: '\x1b[<' });
   for (const ch of '0;5;7') mouse(ch, {});
-  assert.deepEqual(mouse('M', {}), { click: { x: 5, y: 7 } });
+  assert.deepEqual(mouse('M', {}), { press: true });
+  const send = (body, end) => {
+    mouse(undefined, { sequence: '\x1b[<' });
+    for (const ch of body) mouse(ch, {});
+    return mouse(end, {});
+  };
+  // Letting go where it was pressed is a click; moving first selects instead.
+  assert.deepEqual(send('0;5;7', 'm'), { click: { x: 5, y: 7 } });
+  send('0;5;7', 'M');
+  assert.deepEqual(send('32;9;7', 'M'), { select: { from: { x: 5, y: 7 }, to: { x: 9, y: 7 } } });
+  assert.deepEqual(send('0;9;8', 'm'), { select: { from: { x: 5, y: 7 }, to: { x: 9, y: 8 } }, done: true });
   assert.equal(mouse('q', {}), null);
 });
 
@@ -629,3 +643,50 @@ test('threat descriptions follow the AWS grammar, and CodeQL can be turned off',
 });
 
 
+
+test('memory reuses answers, keeps your decisions and says what changed', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mem-'));
+  let asked = 0;
+  const ask = async () => ({ n: ++asked });
+  let memory = openMemory('/x/proj', { dir });
+  assert.deepEqual(await memory.remember(ask, 'm')('q', {}), { n: 1 });
+  memory = openMemory('/x/proj', { dir }); // a later run
+  const again = memory.remember(ask, 'm');
+  assert.deepEqual(await again('q', {}), { n: 1 });
+  assert.deepEqual(await again('q2', {}), { n: 2 });
+  assert.deepEqual(await memory.remember(ask, 'other-model')('q', {}), { n: 3 });
+  assert.deepEqual([memory.counts.reused, memory.counts.asked], [1, 2]);
+
+  const finding = { threatId: 'Q-1', file: 'a.py', title: 'SQL', remediation: { before: 'run(q)' }, decision: 'false_positive' };
+  const data = { findings: [finding], threats: [], codeResults: {} };
+  memory.note(data);
+  assert.equal(memory.compare(data), null);
+  assert.deepEqual(memory.compare({ ...data, threats: [{ id: 'D-1' }] }), { added: 1, gone: 0, same: 1 });
+  assert.match(fileContext('a.py', { data: { findings: [] }, memory }), /"SQL" in a\.py is a false positive/);
+  assert.match(projectContext({ threats: [] }, memory), /1 new, 0 gone/);
+  // The results were deleted: the decision comes back with the finding.
+  const fresh = { ...data, findings: [{ ...finding, threatId: 'Q-2', decision: null }] };
+  assert.equal(memory.recall(fresh).findings[0].decision, 'false_positive');
+  assert.equal(memory.forget(), 3);
+  assert.equal(memory.decisions('a.py').length, 1);
+  assert.equal(fs.statSync(path.join(dir, fs.readdirSync(dir)[0])).mode & 0o777, 0o600);
+  memory.note(fresh); // undone
+  assert.equal(memory.decisions().length, 0);
+  fs.rmSync(dir, { recursive: true });
+});
+
+test('dragging copies text from the pane it started in, and nothing beside it', () => {
+  const lines = ['│ left one  │ right one  │', '│ left two  │ right two  │'];
+  assert.equal(textOf(lines, { x: 3, y: 1 }, { x: 25, y: 2 }), 'left one\n left two');
+  // Dragging upwards selects the same text as dragging down.
+  assert.equal(textOf(lines, { x: 15, y: 2 }, { x: 19, y: 1 }), textOf(lines, { x: 19, y: 1 }, { x: 15, y: 2 }));
+  assert.equal(textOf(lines, { x: 15, y: 1 }, { x: 19, y: 1 }), 'right');
+  assert.deepEqual(mark([['abcdef', 'dim']], 2, 3).map((s) => [s[0], s[1]]), [['ab', 'dim'], ['cd', 'selected'], ['ef', 'dim']]);
+  const state = { ...initialState(demo), selection: { from: { x: 3, y: 2 }, to: { x: 9, y: 2 } } };
+  assert.match(render(state, 100, 30)[1], /\x1b\[7m/);
+  assert.ok(selectedText(state, state.selection, 100, 30).length > 0);
+  assert.equal(encodeFor('clip.exe', 'é').length, 4);
+  let sent = '';
+  copyText('hi', (s) => { sent += s; }, null);
+  assert.equal(sent, '\x1b]52;c;aGk=\x07');
+});

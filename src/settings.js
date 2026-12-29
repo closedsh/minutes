@@ -17,7 +17,7 @@ export const SETTINGS = [
   { key: 'codeql', label: 'CodeQL', values: [true, false], help: 'Builds a CodeQL database and runs its security queries in a scan. GitHub’s licence limits this on code that is not open source.' },
   { key: 'session', label: 'Session name', type: 'text', persist: false, help: 'Shown at the bottom. Lasts until you quit. /rename in Chat does the same.' },
   { key: 'color', label: 'Colours', values: [true, false], help: 'NO_COLOR=1 turns colours off regardless.' },
-  { key: 'mouse', label: 'Mouse', values: [true, false], help: 'Off lets you select text without holding Shift.' },
+  { key: 'mouse', label: 'Mouse', values: [true, false], help: 'On: click, scroll, and drag to copy. Off: your terminal selects text itself.' },
 ];
 
 export const DEFAULTS = { model: 'claude-opus-5-6', customModel: '', apiUrl: '', apiKey: '', effort: 'high', steps: 25, subagents: true, agents: 'auto', codeql: true, session: 'untitled', color: true, mouse: true };

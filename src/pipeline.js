@@ -4,6 +4,7 @@ import { buildGraph, mermaid, isSource } from './graph.js';
 import { callsOf } from './knowledge.js';
 import { applyAlerts, triage, reachedThrough } from './alerts.js';
 import { designThreats } from './threats.js';
+import { fileContext } from './context.js';
 import { redact } from './redact.js';
 import { pool } from './pool.js';
 import { hashOf } from './code-review.js';
@@ -172,7 +173,8 @@ function dropModelResults(data) {
   return same ? data : { ...data, findings: kept, threats, codeResults };
 }
 
-export async function runPipeline({ ask, files, readLines, current, apply, onStep = () => {}, onEvent = () => {}, force = false, signal, model = '', agents = 1, knowledge: build, codeql }) {
+export async function runPipeline({ ask, files, readLines, current, apply, onStep = () => {}, onEvent = () => {}, force = false, signal, model = '', agents = 1, knowledge: build, codeql, memory }) {
+  if (memory) ask = memory.remember(ask, model);
   const cleaned = dropModelResults(dropPatternResults(current()));
   if (cleaned !== current()) apply(cleaned);
 
@@ -233,21 +235,7 @@ export async function runPipeline({ ask, files, readLines, current, apply, onSte
   }
 
   const { hld } = current();
-  // What the model is told about a file while it looks for threats and bugs in it.
-  const context = (file) => {
-    const node = graph.nodes.get(file);
-    const data = current();
-    const at = (items) => (items ?? []).filter((x) => x.file === file).map((x) => `line ${x.line} (${x.name})`).join(', ');
-    const lld = hld?.lld?.[file];
-    const known = analysed.alerts.filter((a) => a.file === file);
-    return [hld?.overview && `Project: ${hld.overview}`, data.boundaries?.length && `Trust boundaries: ${data.boundaries.join('; ')}`,
-      hld?.summaries?.[file] && `This file: ${hld.summaries[file]}`,
-      at(data.entries) && `Entry points: ${at(data.entries)}`, at(data.exits) && `Exit points: ${at(data.exits)}`,
-      lld?.functions.length && `Functions: ${lld.functions.map((f) => `${f.name} takes ${f.input}; checks ${f.checks}; does ${f.danger}`).join(' | ')}`,
-      lld?.flows.length && `Data flows: ${lld.flows.join(' | ')}`, lld?.missing.length && `Missing controls: ${lld.missing.join('; ')}`,
-      node?.imports.length && `It uses: ${node.imports.join(', ')}`, node?.importedBy.length && `It is used by: ${node.importedBy.join(', ')}`,
-      callsOf(knowledge, file), known.length && `CodeQL already reports: ${reports(known)}`].filter(Boolean).join('\n').slice(0, 3000);
-  };
+  const context = (file) => fileContext(file, { data: current(), graph, knowledge, alerts: analysed.alerts, memory });
   const mine = current();
   const own = (items, prefix, fallback) => { const found = items.filter((x) => x.id.startsWith(prefix)); return found.length ? found : fallback; };
   const actors = own(mine.actors, 'MA', ACTORS);
@@ -260,5 +248,10 @@ export async function runPipeline({ ask, files, readLines, current, apply, onSte
   const checked = await triage({ ask, current, apply, actors, assets, context, reach, agents, signal, onStep: staged(7), onEvent });
   // 8. Threats CodeQL has no query for, from the knowledge graph and the design.
   if (redesign || !current().threats.some((t) => t.id.startsWith('D-'))) await designThreats({ ask, files: picked, current, apply, knowledge, actors, assets, agents, signal, onStep: staged(8), onEvent });
-  return { files: picked.length, alerts: analysed.alerts.length, checked, threats: current().threats.length, analysed: analysed.languages };
+  let change = null;
+  if (memory) {
+    apply(memory.recall(current()));
+    change = memory.compare(current());
+  }
+  return { change, files: picked.length, alerts: analysed.alerts.length, checked, threats: current().threats.length, analysed: analysed.languages };
 }

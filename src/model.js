@@ -1,5 +1,6 @@
 // The model behind the app. With no URL in SETTINGS it is the local one, served by Ollama.
 // With a URL it is that LiteLLM proxy (or anything else speaking the OpenAI chat format).
+import { fileContext, projectContext } from './context.js';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -162,19 +163,22 @@ export async function testConnection(prefs, signal = AbortSignal.timeout(60_000)
 }
 
 // Chat. The model does not drive tools here, so the context is put in front of it.
-export function createModelChat({ repo, getData }) {
+export function createModelChat({ repo, getData, memory }) {
   let history = [];
   function context(question) {
     const data = getData();
     const findings = data.findings.filter((f) => f.decision !== 'false_positive').slice(0, 30);
     const parts = [`You are a helpful assistant inside a security review tool for the project "${repo.name}". Answer briefly in plain text. If you are unsure, say so.`,
+      projectContext(data, memory),
       `Scan findings:\n${findings.map((f) => `- ${f.severity}: ${f.title} (${f.file}:${f.startLine})`).join('\n') || 'none'}`];
     // A file named in the question is attached, cut to fit the model, with secret values hidden.
     const named = (data.files ?? []).find((f) => question.includes(f)) ?? (data.files ?? []).find((f) => question.includes(path.basename(f)));
     if (named) {
+      const about = fileContext(named, { data, memory, limit: 1500 });
+      if (about) parts.push(about);
       try { parts.push(`File ${named}:\n${repo.readLines(named).map(redact).join('\n').slice(0, 8000)}`); } catch { /* not readable: answer without it */ }
     }
-    return parts.join('\n\n');
+    return parts.filter(Boolean).join('\n\n');
   }
   return {
     get history() { return history; },

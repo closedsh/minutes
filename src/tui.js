@@ -1,5 +1,5 @@
 import readline from 'node:readline';
-import { initialState, update, render, click, selectedFinding, editKey, CHAT, CODE, THREATS, GRAPHS } from './view.js';
+import { initialState, update, render, click, selectedFinding, editKey, selectedText, CHAT, CODE, THREATS, GRAPHS } from './view.js';
 import { formKey, threatFor } from './threat-model.js';
 import { mergeReview } from './merge.js';
 import { remediationPlan } from './artifacts.js';
@@ -12,6 +12,7 @@ import { writeReports } from './artifacts.js';
 import { newCodeReview } from './code-review.js';
 import { newGraphs } from './graph-view.js';
 import { createMouse, MOUSE_ON, MOUSE_OFF } from './mouse.js';
+import { copyText } from './clipboard.js';
 import { loadSettings, saveSetting, modelOf, SETTINGS } from './settings.js';
 
 export function runTui(data, { onChange = () => {}, onCodeChange = () => {}, onModelChange = () => {}, reviewer, threatReviewer, chat, model, session, modelName, scanner, testModel, onData = () => {} } = {}) {
@@ -135,7 +136,7 @@ export function runTui(data, { onChange = () => {}, onCodeChange = () => {}, onM
         draw();
         const stats = await runPipeline({
           ask: (text, schema) => { prompt(); return scanner.ask(text, schema, controller.signal, token, prefs); },
-          files, readLines: scanner.readLines, knowledge: scanner.knowledge, codeql: prefs.codeql ? scanner.analyze : undefined, force, signal: controller.signal, model: scanner.model(prefs), agents: progress.limit,
+          files, readLines: scanner.readLines, knowledge: scanner.knowledge, memory: scanner.memory, codeql: prefs.codeql ? scanner.analyze : undefined, force, signal: controller.signal, model: scanner.model(prefs), agents: progress.limit,
           current: () => state.data,
           apply: (next) => { keep(next); state = { ...state, data: next }; onData(next); draw(); },
           onStep: step,
@@ -147,6 +148,12 @@ export function runTui(data, { onChange = () => {}, onCodeChange = () => {}, onM
         });
         log(stats.files ? `Scan finished. CodeQL alerts: ${stats.alerts}. Threats: ${stats.threats}.` : 'No JavaScript, TypeScript or Python files to scan.');
         if (!stats.analysed.length) log('CodeQL did not run, so there is no code review. Turn it on in SETTINGS and check it is installed.', 'error');
+        if (scanner.memory) {
+          const { reused, asked } = scanner.memory.counts;
+          const { change } = stats;
+          log(`Memory: ${reused} answer(s) reused, ${asked} asked.${change ? ` Since the last scan: ${change.added} new, ${change.gone} gone, ${change.same} unchanged.` : ''}`);
+          Object.assign(scanner.memory.counts, { reused: 0, asked: 0 });
+        }
         writeReports(state.data);
         log('CodeQL misses bugs, and a small local model can explain them wrongly. No findings does not mean the code is safe.');
       } catch (err) {
@@ -193,6 +200,7 @@ export function runTui(data, { onChange = () => {}, onCodeChange = () => {}, onM
     // Saves whichever files the change touched.
     const keep = (data) => {
       if (data === state.data) return;
+      if (data.findings !== state.data.findings || data.codeResults !== state.data.codeResults) scanner?.memory?.note(data);
       if (data.findings !== state.data.findings || data.reviewed !== state.data.reviewed) onChange(data);
       if (data.codeResults !== state.data.codeResults) onCodeChange(data);
       if (['hld', 'boundaries', 'entries', 'exits', 'threats', 'actors', 'assets'].some((k) => data[k] !== state.data[k])) onModelChange(data);
@@ -233,8 +241,7 @@ export function runTui(data, { onChange = () => {}, onCodeChange = () => {}, onM
     };
     const run = (action) => {
       if (action.type === 'test') runTest();
-      // OSC 52 asks the terminal to set the clipboard. Base64 keeps the text from being read as commands.
-      if (action.type === 'copy') stdout.write(`\x1b]52;c;${Buffer.from(action.text).toString('base64')}\x07`);
+      if (action.type === 'copy') copyText(action.text, (s) => stdout.write(s));
       if (action.type === 'export') {
         try {
           note(`Saved ${state.data.artifacts.write('remediation-plan', 'md', remediationPlan(state.data))} (see ARTIFACTS).`);
@@ -287,6 +294,7 @@ export function runTui(data, { onChange = () => {}, onCodeChange = () => {}, onM
       else if (action === 'leave' && scanning) scanning.abort();
       else if (action === 'leave') state = update(state, 'escape');
       else if (action?.clear) chat?.clear();
+      else if (action?.forget) log(scanner?.memory ? `Forgot ${scanner.memory.forget()} remembered answer(s). Your decisions are kept; /scan asks the model again.` : 'There is no memory to forget here.');
       else if (action?.send) send(action.send);
       else if (action?.rename) state = { ...state, settings: { ...state.settings, session: action.rename } };
       if (!state.chat.pasting) draw();
@@ -295,6 +303,23 @@ export function runTui(data, { onChange = () => {}, onCodeChange = () => {}, onM
       try {
         const report = mouse(ch, key);
         if (!report && key.ctrl && key.name === 'c') return close();
+        // A new press or key ends the last selection.
+        if ((!report || report.press) && (state.selection || state.flash)) {
+          state = { ...state, selection: null, flash: '' };
+          draw();
+        }
+        if (report?.press) return;
+        if (report?.select) {
+          state = { ...state, selection: report.select };
+          if (report.done) {
+            const text = selectedText(state, report.select, stdout.columns, stdout.rows);
+            if (text) {
+              copyText(text, (s) => stdout.write(s));
+              state = { ...state, flash: `Copied ${[...text].length} characters to the clipboard` };
+            }
+          }
+          return draw();
+        }
         if (!report && key.name === 'tab' && key.shift) {
           state = update({ ...state, edit: null }, 'shift-tab');
           draw();

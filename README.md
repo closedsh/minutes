@@ -20,7 +20,7 @@ The model is fixed for now: `qwen2.5-coder:7b` (`ollama pull qwen2.5-coder:7b`),
 
 To use a **LiteLLM proxy** instead, set `Proxy URL` (e.g. `http://localhost:4000`), `Proxy key` and `Proxy model name` on SETTINGS, then run **Test connection**. Ollama is then not used.
 
-`/scan` runs **agents** that work at the same time (SETTINGS → Scan agents: 4 with a proxy, 1 locally by default). It works in steps (`src/pipeline.js`): code graphs, CodeQL security queries, high level design, assets, threat actors, low level design, code review, threats. **Secure code review** is CodeQL's: each alert becomes a finding and a threat, shown with the calls that lead to it from the knowledge graph, and an agent explains it. The model may say it doubts an alert but cannot hide it. **Threats** are the CodeQL ones plus those written from the knowledge graph and design, for what no query covers. Threats are described in the grammar of AWS Threat Composer: *A [source] [prerequisites] can [action], which leads to [impact], resulting in reduced [goal] of [assets].* CodeQL can be turned off with SETTINGS → CodeQL, and then there is no code review. Only JavaScript, TypeScript and Python are read. Treat findings as leads; no findings does not mean safe. Results go to `.harness/` in the project; add it to `.gitignore`.
+`/scan` runs **agents** that work at the same time (SETTINGS → Scan agents: 4 with a proxy, 1 locally by default). It works in steps (`src/pipeline.js`): code graphs, CodeQL security queries, high level design, assets, threat actors, low level design, code review, threats. **Secure code review** is CodeQL's: each alert becomes a finding and a threat, shown with the calls that lead to it from the knowledge graph, and an agent explains it. The model may say it doubts an alert but cannot hide it. **Threats** are the CodeQL ones plus those written from the knowledge graph and design, for what no query covers. Threats are described in the grammar of AWS Threat Composer: *A [source] [prerequisites] can [action], which leads to [impact], resulting in reduced [goal] of [assets].* CodeQL can be turned off with SETTINGS → CodeQL, and then there is no code review. Only JavaScript, TypeScript and Python are read. Treat findings as leads; no findings does not mean safe. The model's answers, your decisions and the last scan are remembered per project in `~/.config/threat-review-harness/memory/`, so the next scan only asks what changed; `/forget` drops the answers and keeps your decisions. Results go to `.harness/` in the project; add it to `.gitignore`.
 
 The sections below also describe the earlier Claude setup, which is not used at the moment.
 
@@ -45,7 +45,7 @@ Needs Node 20 or later.
 
 It opens on **Chat**. Run `harness` with no command to chat about the current folder.
 
-Tabs: **CHAT**, **THREAT MODEL**, **SECURE CODE REVIEW**, **GRAPHS**, **ARTIFACTS**, **OVERVIEW**, **SETTINGS**, **HELP**. Press Shift+Tab for the next tab (works while typing), or click a tab.
+Tabs: **CHAT**, **THREAT MODEL**, **SECURE CODE REVIEW**, **GRAPHS**, **ARTIFACTS**, **OVERVIEW**, **SETTINGS**, **HELP**. Press Shift+Tab for the next tab (works while typing), or click a tab. Drag with the mouse to select text: it is copied when you let go, and stays inside the column you started in. Turn SETTINGS → Mouse off to use your terminal's own selection instead.
 
 **THREAT MODEL** has four linked sections: threats, actors, assets and remediations. Each threat lists its findings, including file review findings matched by file; unmatched ones appear under "Findings with no threat". `o` (or a CODE link) opens the code on the SECURE CODE REVIEW tab. `[` `]` change section, Enter follows a link on the right and Backspace goes back. `e` edits and `n` adds a threat, actor or asset. On a fix, `s` changes its status and `p` copies the new code. `r` reviews the threat again and `x` exports the remediation plan. A done fix is marked confirmed only when a later review reports nothing for that threat in the file; that is not a test.
 
@@ -59,7 +59,7 @@ Tabs: **CHAT**, **THREAT MODEL**, **SECURE CODE REVIEW**, **GRAPHS**, **ARTIFACT
 
 **Session name** shows at the bottom (`--name`, `/rename` or Settings).
 
-**Settings** picks the model or a custom model ID, API URL and key, thinking effort, steps per reply, subagents, colours and mouse. It is saved in `~/.config/threat-review-harness/settings.json`; `--model` overrides it for one run. Press Shift+Tab for the next tab (works while typing), or click a tab.
+**Settings** picks the model or a custom model ID, API URL and key, thinking effort, steps per reply, subagents, colours and mouse. It is saved in `~/.config/threat-review-harness/settings.json`; `--model` overrides it for one run. Press Shift+Tab for the next tab (works while typing), or click a tab. Drag with the mouse to select text: it is copied when you let go, and stays inside the column you started in. Turn SETTINGS → Mouse off to use your terminal's own selection instead.
 
 **Chat** works like a coding agent that can only read: ask about the code, watch which files it opens, `/finding <question>` to discuss the selected finding, `/clear` to start over, Esc to stop a reply. `harness chat ./repo` needs no threat model. The conversation is not saved.
 
