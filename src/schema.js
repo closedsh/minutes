@@ -32,6 +32,8 @@ export const ThreatModel = z.object({
 // What is read back from disk. Models written by earlier versions lack the newer fields.
 export const StoredModel = z.object({
   hld: z.any().optional(),
+  entries: z.array(z.object({ id: z.string(), name: z.string(), file: z.string(), line: z.number().int(), code: z.string().default(''), data: z.string().default('') })).default([]),
+  exits: z.array(z.object({ id: z.string(), name: z.string(), file: z.string(), line: z.number().int(), code: z.string().default(''), data: z.string().default('') })).default([]),
   boundaries: z.array(z.string()),
   actors: z.array(actor).default([]),
   assets: z.array(asset).default([]),

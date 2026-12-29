@@ -1,17 +1,18 @@
-// The THREAT MODEL tab: four linked sections over one set of data. No terminal access here.
+// The THREAT MODEL tab: six linked sections over one set of data. No terminal access here.
 import { fit, wrap, clean, width } from './text.js';
 import { STRIDE } from './schema.js';
 
-export const SECTIONS = ['THREATS', 'ACTORS', 'ASSETS', 'REMEDIATIONS'];
-const TYPES = ['threat', 'actor', 'asset', 'fix'];
-const [THREAT_SECTION, FIX_SECTION] = [0, 3];
+export const SECTIONS = ['THREATS', 'ENTRY POINTS', 'EXIT POINTS', 'ACTORS', 'ASSETS', 'REMEDIATIONS'];
+const TYPES = ['threat', 'entry', 'exit', 'actor', 'asset', 'fix'];
+const [THREAT_SECTION, FIX_SECTION] = [0, 5];
+const POINTS = { entry: 'entries', exit: 'exits' };
 const UNMAPPED = '_unmapped';
 const SEVERITIES = ['critical', 'high', 'medium', 'low'];
 const SHORT = { critical: 'CRIT', high: 'HIGH', medium: 'MED', low: 'LOW' };
 const FIX = { todo: ['to do', 'amber'], doing: ['doing', 'blue'], done: ['done', 'green'], accepted: ['risk kept', 'dim'] };
 const SPIN = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏';
 
-export const newModel = () => ({ section: 0, pos: [0, 0, 0, 0], column: 0, finding: 0, link: 0, scroll: 0, history: [], note: '', busy: null, form: null });
+export const newModel = () => ({ section: 0, pos: [0, 0, 0, 0, 0, 0], column: 0, finding: 0, link: 0, scroll: 0, history: [], note: '', busy: null, form: null });
 
 const bySeverity = (a, b) => SEVERITIES.indexOf(a.severity) - SEVERITIES.indexOf(b.severity);
 
@@ -43,8 +44,10 @@ const findingsIn = (data, id) => everyFinding(data).filter((f) => (id === UNMAPP
 // The ids listed in a section, in display order.
 export function items(data, section) {
   if (section === THREAT_SECTION) return [...[...data.threats].sort(bySeverity).map((t) => t.id), ...(unmapped(data) ? [UNMAPPED] : [])];
-  if (section === 1) return (data.actors ?? []).map((a) => a.id);
-  if (section === 2) return (data.assets ?? []).map((a) => a.id);
+  const type = TYPES[section];
+  if (POINTS[type]) return (data[POINTS[type]] ?? []).map((p) => p.id);
+  if (type === 'actor') return (data.actors ?? []).map((a) => a.id);
+  if (type === 'asset') return (data.assets ?? []).map((a) => a.id);
   const order = Object.keys(FIX);
   return live(data).sort((a, b) => order.indexOf(fixStatus(a)) - order.indexOf(fixStatus(b)) || bySeverity(a, b)).map(idOf);
 }
@@ -56,6 +59,7 @@ export function selected(data, m) {
 }
 
 const find = (data, { type, id }) => (type === 'threat' ? (id === UNMAPPED ? unmapped(data) : data.threats.find((t) => t.id === id))
+  : POINTS[type] ? data[POINTS[type]]?.find((p) => p.id === id)
   : type === 'actor' ? data.actors?.find((a) => a.id === id)
   : type === 'asset' ? data.assets?.find((a) => a.id === id)
   : everyFinding(data).find((f) => idOf(f) === id));
@@ -84,12 +88,19 @@ export function related(data, ref) {
   const threats = !item ? [] : data.threats.filter((t) => (ref.type === 'threat' ? t.id === ref.id
     : ref.type === 'actor' ? t.actors?.includes(ref.id)
     : ref.type === 'asset' ? t.assets?.includes(ref.id)
+    : POINTS[ref.type] ? t.files.includes(item.file)
     : item.threats.includes(t.id)));
   const findings = !item ? [] : isFinding ? [item]
     : ref.type === 'threat' ? findingsIn(data, ref.id)
+    : POINTS[ref.type] ? everyFinding(data).filter((f) => f.file === item.file)
     : everyFinding(data).filter((f) => threats.some((t) => f.threats.includes(t.id)));
   const ids = (type, list) => [...new Set(list)].map((id) => ({ type, id })).filter((r) => find(data, r));
+  // Entry and exit points belong to the threats that name their file.
+  const files = new Set(threats.flatMap((t) => t.files));
+  const points = (key) => (data[key] ?? []).filter((p) => files.has(p.file)).map((p) => p.id);
   return {
+    entry: ids('entry', points('entries')),
+    exit: ids('exit', points('exits')),
     actor: ids('actor', threats.flatMap((t) => t.actors ?? [])),
     threat: ids('threat', isFinding && item && !item.threats.length ? [UNMAPPED] : threats.map((t) => t.id)),
     asset: ids('asset', threats.flatMap((t) => t.assets ?? [])),
@@ -102,7 +113,7 @@ function label(data, ref) {
   if (ref.type === 'code') return [ref.id, 'blue'];
   const item = find(data, ref);
   if (ref.type === 'threat') return [item.title, item.severity];
-  if (ref.type === 'actor' || ref.type === 'asset') return [item.name, 'teal'];
+  if (ref.type === 'actor' || ref.type === 'asset' || POINTS[ref.type]) return [item.name, 'teal'];
   if (ref.type === 'finding') return [item.title, item.decision ? 'dim' : item.severity];
   return [patchOf(item).title, FIX[fixStatus(item)][1]];
 }
@@ -112,11 +123,12 @@ export function links(data, m) {
   const ref = selected(data, m);
   if (!ref) return [];
   const all = related(data, ref);
-  const groups = [['actor', 'ACTOR'], ['threat', 'THREAT'], ['asset', 'ASSET'], ['code', 'CODE'], ['fix', 'REMEDIATION']];
+  const groups = [['entry', 'ENTRY'], ['exit', 'EXIT'], ['actor', 'ACTOR'], ['threat', 'THREAT'], ['asset', 'ASSET'], ['code', 'CODE'], ['fix', 'REMEDIATION']];
   // Code lives on the SECURE CODE REVIEW tab, so those links lead out of this one.
   const finding = all.finding.map((r) => find(data, r));
   const named = ref.type === 'finding' || ref.type === 'fix' ? [] : all.threat.flatMap((r) => find(data, r).files);
-  all.code = [...new Set([...finding.map((f) => f.file), ...named])]
+  const own = POINTS[ref.type] ? [find(data, ref).file] : [];
+  all.code = [...new Set([...own, ...finding.map((f) => f.file), ...named])]
     .map((id) => ({ type: 'code', id, title: finding.find((f) => f.file === id)?.title }));
   return groups.filter(([type]) => type !== ref.type).flatMap(([type, heading]) => all[type].map((r) => ({ ...r, heading })));
 }
@@ -299,6 +311,7 @@ function rowOf(data, ref, reviewed) {
   const open = all.finding.filter((r) => !find(data, r).decision).length;
   const count = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
   if (ref.type === 'threat') return [SHORT[item.severity], item.severity, item.title, all.finding.length ? `${count(all.finding.length, 'finding')} · ${open} open` : item.id in reviewed ? 'no findings' : 'not reviewed'];
+  if (POINTS[ref.type]) return ['', '', item.name, `${item.file.split('/').at(-1)}:${item.line}`];
   if (ref.type === 'actor') return ['', '', item.name, count(all.threat.length, 'threat')];
   if (ref.type === 'asset') return ['', '', item.name, `${item.sensitivity} · ${count(all.threat.length, 'threat')}`];
   const [status, color] = FIX[fixStatus(item)];
@@ -344,6 +357,14 @@ function detail(data, ref, w, chosen) {
       if (item.preconditions?.length) head('PRECONDITIONS');
       for (const p of item.preconditions ?? []) para(`· ${p}`);
     }
+  } else if (POINTS[ref.type]) {
+    para(item.name, 'bold');
+    para(`${item.file}:${item.line}`, 'blue');
+    out.push([], [[clean(item.code), 'amber']]);
+    field(ref.type === 'entry' ? 'DATA COMING IN' : 'DATA GOING OUT', item.data);
+    const near = related(data, ref).threat.length;
+    head('THREATS IN THIS FILE');
+    para(near ? `${near}, listed on the right.` : 'None recorded.', 'dim');
   } else if (ref.type === 'actor') {
     para(item.name, 'bold');
     para(item.id, 'dim');
@@ -395,10 +416,13 @@ export function modelColumns(data, m, widths, height, fullWidth, tick) {
   const ref = selected(data, m);
 
   const counts = SECTIONS.map((_, i) => items(data, i).length);
-  const names = [SECTIONS, ['THREATS', 'ACTORS', 'ASSETS', 'FIXES'], ['THR', 'ACT', 'AST', 'FIX']];
+  const names = [SECTIONS, ['THREATS', 'ENTRY', 'EXIT', 'ACTORS', 'ASSETS', 'FIXES'], ['THR', 'IN', 'OUT', 'ACT', 'AST', 'FIX']];
   // One cell per section, divided by lines. `seps` marks where the dividers fall.
   const make = (set) => set.map((name, i) => (i === m.section ? `▸ ${name} ${counts[i]} ` : `  ${name} ${counts[i]} `));
-  const tabs = make(names.find((set) => make(set).join('│').length <= fullWidth) ?? names.at(-1));
+  // On a very narrow screen the counts go, so every section can still be clicked.
+  const bare = names.at(-1).map((name, i) => `${i === m.section ? '▸' : ' '}${name}`);
+  const fitting = names.find((set) => make(set).join('│').length < fullWidth);
+  const tabs = fitting ? make(fitting) : bare;
   const seps = [];
   let at = 0;
   const bar = tabs.flatMap((text, i) => {
@@ -413,7 +437,7 @@ export function modelColumns(data, m, widths, height, fullWidth, tick) {
     const all = related(data, ref);
     const chosen = ref.type === 'threat' || ref.type === 'fix' ? findingFor(data, m) : null;
     const step = (type) => (type === ref.type ? ref : type === 'finding' && chosen ? { type, id: idOf(chosen) } : type === 'fix' && chosen && chosen.decision !== 'false_positive' ? { type, id: idOf(chosen) } : all[type][0]);
-    const steps = ['actor', 'threat', 'asset', 'finding', 'fix'].map(step).filter(Boolean);
+    const steps = [...(POINTS[ref.type] ? [ref.type] : []), 'actor', 'threat', 'asset', 'finding', 'fix'].map(step).filter(Boolean);
     path = [[' PATH  ', 'dim'], ...steps.flatMap((r, i) => {
       const [text, style] = label(data, r);
       const short = width(text) > 26 ? `${[...text].slice(0, 25).join('')}…` : text;

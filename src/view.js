@@ -203,7 +203,7 @@ function worstByFile(data) {
 
 function threatHints(state) {
   if (state.tm.form) return [['Enter', 'next / save'], ['↑↓', 'field'], ['Ctrl+S', 'save'], ['Esc', 'cancel']];
-  const own = [[['e', 'edit'], ['n', 'new']], [['e', 'edit'], ['n', 'new']], [['e', 'edit'], ['n', 'new']],
+  const own = [[['e', 'edit'], ['n', 'new']], [], [], [['e', 'edit'], ['n', 'new']], [['e', 'edit'], ['n', 'new']],
     [['s', 'status'], ['p', 'copy'], ['r', state.local ? 'rescan' : 'review'], ['x', 'plan']]][state.tm.section];
   if (state.tm.section === 0) return [['[ ]', 'section'], ['j/k', 'move'], ['Tab', 'column'], ['a', 'accept'], ['f', 'false+'], ['o', 'code'], ['r', state.local ? 'rescan' : 'review'], ['⌫', 'back']];
   return [['[ ]', 'section'], ['j/k', 'move'], ['o', 'code'], ['Tab', 'column'], ['Enter', 'follow'], ['⌫', 'back'], ...own];
