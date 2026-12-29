@@ -4,13 +4,15 @@ import { buildGraph, mermaid, isSource } from '../analysis/graph.js';
 import { callsOf } from '../analysis/knowledge.js';
 import { applyAlerts, triage, reachedThrough } from './alerts.js';
 import { designThreats } from './threats.js';
+import { buildDfd } from './dfd.js';
+import { validate, corroborate } from './validate.js';
 import { fileContext, loadBrief, relatedCode } from './context.js';
 import { redact } from '../shared/redact.js';
 import { pool } from '../shared/pool.js';
 import { hashOf } from '../shared/hash.js';
 import { llmScan, REVIEWABLE, shape, object, oneOf, text, ACTORS, ASSETS } from './model-review.js';
 
-export const STEPS = ['code graphs', 'CodeQL', 'design (HLD)', 'assets', 'threat actors', 'detailed design (LLD)', 'code review', 'threats'];
+export const STEPS = ['code graphs', 'CodeQL', 'design (HLD)', 'assets', 'threat actors', 'detailed design (LLD)', 'data flow diagram', 'code review', 'validation', 'threats'];
 const MAX_LLD = 20;
 const MAX_FILES = 30;
 const list = (items, max = 8) => ({ type: 'array', maxItems: max, items });
@@ -188,7 +190,7 @@ export async function runPipeline({ ask, files, readLines, current, apply, onSte
 
   const source = files.filter(isSource).sort((a, b) => flagged.has(b) - flagged.has(a));
   const picked = source.slice(0, MAX_FILES);
-  const stamp = `${model}:v7:${hashOf([brief.text])}:${hashOf([...picked].sort().map((file) => { try { return `${file} ${hashOf(readLines(file))}`; } catch { return file; } }))}`;
+  const stamp = `${model}:v8:${hashOf([brief.text])}:${hashOf([...picked].sort().map((file) => { try { return `${file} ${hashOf(readLines(file))}`; } catch { return file; } }))}`;
 
   const redesign = picked.length && (force || current().hld?.stamp !== stamp);
   const step = (stage, doing) => { signal?.throwIfAborted(); onStep({ stage, pass: STEPS[stage - 1], doing, n: 0, total: 0, file: '', round: 0 }); };
@@ -222,7 +224,7 @@ export async function runPipeline({ ask, files, readLines, current, apply, onSte
       analysed = await codeql(files, readLines, { signal });
       for (const problem of analysed.failed ?? []) onEvent({ type: 'step', text: problem });
       if (analysed.languages.length) {
-        apply(applyAlerts(current(), analysed, readLines, current().actors, current().assets));
+        apply(applyAlerts(current(), analysed, readLines));
         onEvent({ type: 'step', text: `CodeQL (${analysed.languages.join(', ')}): ${analysed.alerts.length} alert(s).` });
       }
       if (analysed.missing?.length) onEvent({ type: 'step', text: `CodeQL is not installed for ${analysed.missing.join(' and ')}.` });
@@ -246,24 +248,28 @@ export async function runPipeline({ ask, files, readLines, current, apply, onSte
   const own = (items, prefix, fallback) => { const found = items.filter((x) => x.id.startsWith(prefix)); return found.length ? found : fallback; };
   const actors = own(mine.actors, 'MA', ACTORS);
   const assets = own(mine.assets, 'MD', ASSETS);
-  // 7. Code review: each CodeQL alert, explained with the calls that lead to it.
+  // 7. The data flow diagram the threats are written from.
+  if (redesign || !current().dfd) await buildDfd({ ask, current, apply, knowledge, signal, onEvent, onStep: (s) => onStep({ ...s, stage: 7, pass: STEPS[6] }) });
+  // 8. AI code review: the model reads the code itself. It is not told what CodeQL or anything else found.
   const staged = (stage) => (s) => onStep(s.done ? s : { ...s, stage });
-  // Alerts found before the actors and assets existed get theirs now.
-  if (analysed.languages.length) apply(applyAlerts(current(), analysed, readLines, actors, assets));
   const reach = (f) => reachedThrough(knowledge, f.file, f.startLine);
-  const checked = await triage({ ask, current, apply, actors, assets, context, reach, agents, signal, onStep: staged(7), onEvent });
-  // Then the model reads the code itself, with the related code from other files.
+  const blind = (file) => fileContext(file, { data: current(), graph, knowledge, memory });
   const review = await llmScan({
-    ask, files: files.filter((f) => REVIEWABLE.test(f)), readLines, current, apply, force, signal, agents, model: `${model}+review1`,
-    context: (file) => [brief.text.slice(0, 700), context(file), relatedCode(file, knowledge, readLines)].filter(Boolean).join('\n\n'),
-    onStep: staged(7), onEvent,
+    ask, files: files.filter((f) => REVIEWABLE.test(f)), readLines, current, apply, force, signal, agents, model: `${model}+review2`,
+    context: (file) => [brief.text.slice(0, 700), blind(file), relatedCode(file, knowledge, readLines)].filter(Boolean).join('\n\n'),
+    onStep: staged(8), onEvent,
   });
-  // 8. Threats CodeQL has no query for, from the knowledge graph and the design.
-  if (redesign || !current().threats.some((t) => t.id.startsWith('D-'))) await designThreats({ ask, files: picked, current, apply, knowledge, brief: `${brief.text}${remembered}`, actors, assets, agents, signal, onStep: staged(8), onEvent });
+  // 9. Validation: what the model raised, then CodeQL's alerts, then where the two agree.
+  if (analysed.languages.length) apply(applyAlerts(current(), analysed, readLines));
+  const validation = await validate({ ask, current, apply, readLines, context: blind, reach, agents, signal, onStep: staged(9), onEvent });
+  const checked = await triage({ ask, current, apply, context, reach, agents, signal, onStep: staged(9), onEvent });
+  apply(corroborate(current()));
+  // 10. Threats, from the data flow diagram.
+  if (redesign || !current().threats.some((t) => t.id.startsWith('D-'))) await designThreats({ ask, files: picked, current, apply, knowledge, brief: `${brief.text}${remembered}`, actors, assets, agents, signal, onStep: staged(10), onEvent });
   let change = null;
   if (memory) {
     apply(memory.recall(current()));
     change = memory.compare(current());
   }
-  return { change, review: review.review, left: review.left, files: Math.max(picked.length, review.files), alerts: analysed.alerts.length, checked, threats: current().threats.length, analysed: analysed.languages };
+  return { change, review: { ...review.review, ...validation }, left: review.left, files: Math.max(picked.length, review.files), alerts: analysed.alerts.length, checked, threats: current().threats.length, analysed: analysed.languages };
 }

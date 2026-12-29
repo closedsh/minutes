@@ -1,4 +1,5 @@
 // The ARTIFACTS tab: reports made from your results, and where they are kept.
+import { dfdMermaid, flowLine } from '../scan/dfd.js';
 import { knowledgeJson } from '../analysis/knowledge.js';
 import { wrap, clean } from './text.js';
 import { highlight } from './highlight.js';
@@ -31,6 +32,7 @@ export function allFindings(data) {
 
 const ORDER = ['critical', 'high', 'medium', 'low'];
 const section = (f) => [`### ${f.severity.toUpperCase()}: ${f.title}`, '', `\`${f.file}\` lines ${f.startLine}-${f.endLine} · ${f.decision ?? 'open'} · from reading code, not tested`, '',
+  ...(f.verdict || f.also ? [`Validation: ${f.verdict ?? 'not validated'}${f.also ? `, found independently by ${f.also} too` : ''}`, ''] : []),
   f.why, '', '**Evidence:** ' + f.evidence, '', '**Fix:** ' + f.fix, ''];
 const tidy = (lines) => lines.join('\n').split('\n').map(clean).join('\n') + '\n';
 const sorted = (list) => [...list].sort((a, b) => ORDER.indexOf(a.severity) - ORDER.indexOf(b.severity));
@@ -39,15 +41,18 @@ export function threatReport(data) {
   const found = allFindings(data);
   return tidy([`# Threat model: ${data.repo}`, '', ...(data.hld?.overview ? ['## Overview', '', data.hld.overview, ''] : []), '## Trust boundaries', '', ...data.boundaries.map((b) => `- ${b}`), '',
     ...data.threats.flatMap((t) => {
-      const mine = found.filter((f) => f.source === t.id);
-      return [`## ${t.id} ${t.title}`, '', `${t.stride} · ${t.severity}`, '', t.description, '',
-        ...(mine.length ? mine.flatMap(section) : [t.id in data.reviewed ? 'Reviewed, no findings.' : '**Not reviewed yet.**', ''])];
+      const mine = found.filter((f) => f.source === t.id || t.files.includes(f.file));
+      return [`## ${t.id}`, '', t.description, '', `${t.stride} · ${t.severity}`, '', ...(t.flow ? [`Data flow: ${t.flow}`, ''] : []),
+        ...(t.mitigation ? [`**Mitigation:** ${t.mitigation}`, ''] : []),
+        ...(mine.length ? [`Code findings in its files: ${mine.length}. See the code review report.`, ''] : [])];
     })]);
 }
 
 export function codeReport(data) {
-  const entries = Object.entries(data.codeResults ?? {});
-  return tidy([`# Code review: ${data.repo}`, '', `Files reviewed: ${entries.length} of ${data.files?.length ?? 0}. Files not listed were not reviewed.`, '',
+  const results = data.codeResults ?? {};
+  // A file CodeQL reported on is listed even if the model did not read it.
+  const entries = [...new Set([...Object.keys(results), ...data.findings.map((f) => f.file)])].map((file) => [file, results[file] ?? { findings: [] }]);
+  return tidy([`# Code review: ${data.repo}`, '', `Files reviewed: ${Object.keys(results).length} of ${data.files?.length ?? 0}. Files not listed were not reviewed.`, '',
     ...entries.flatMap(([file, r]) => {
       const mine = [...r.findings.map((f) => ({ ...f, file })), ...data.findings.filter((f) => f.file === file)].filter((f) => f.decision !== 'false_positive');
       return [`## ${file}`, '', ...(mine.length ? sorted(mine).flatMap(section) : ['No findings.', ''])];
@@ -92,6 +97,14 @@ export function lldReport(data) {
       ...(d.flows.length ? ['Data flows:', '', ...d.flows.map((x) => `- ${x}`), ''] : []), ...(d.missing.length ? ['Missing controls:', '', ...d.missing.map((x) => `- ${x}`), ''] : [])])]);
 }
 
+export function dfdReport(data) {
+  const d = data.dfd;
+  const list = (title, items) => (items.length ? [`## ${title}`, '', ...items.map((x) => `- ${x}`), ''] : []);
+  return tidy([`# Data flow diagram: ${data.repo}`, '', 'Drawn from the design, the entry and exit points and the calls between files. Check it before relying on it.', '',
+    '```mermaid', ...dfdMermaid(d).trimEnd().split('\n'), '```', '',
+    ...list('External entities', d.externals), ...list('Processes', d.processes.map((p) => `${p.name} (${p.files.join(', ')})`)), ...list('Data stores', d.stores), ...list('Data flows', d.flows.map(flowLine))]);
+}
+
 // Written after every scan, so ARTIFACTS has them.
 export function hldReport(data) {
   const h = data.hld;
@@ -107,6 +120,7 @@ export function hldReport(data) {
 export function writeReports(data) {
   if (data.hld) data.artifacts.write('hld', 'md', hldReport(data));
   if (data.hld?.lld && Object.keys(data.hld.lld).length) data.artifacts.write('lld', 'md', lldReport(data));
+  if (data.dfd) data.artifacts.write('dfd', 'md', dfdReport(data));
   if (data.knowledge) data.artifacts.write('knowledge-graph', 'json', knowledgeJson(data.knowledge));
   data.artifacts.write('threat-report', 'md', threatReport(data));
   data.artifacts.write('code-report', 'md', codeReport(data));

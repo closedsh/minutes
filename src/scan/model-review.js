@@ -1,6 +1,5 @@
-// The model's own code review: it reads every line, with what is known about the rest of the project.
-// A small model invents things, so it is kept on a short lead: small chunks, forced JSON, only lines
-// that exist, and a second opinion. Also holds what every question to the model is built from.
+// The model's own code review: it reads every line, and is not told what any other tool found. It works in
+// small chunks, with forced JSON and only lines that exist; validate.js then judges what it raises. Also holds what every question to the model is built from.
 import { redact } from '../shared/redact.js';
 import { pool } from '../shared/pool.js';
 import { hashOf } from '../shared/hash.js';
@@ -62,10 +61,7 @@ async function exhaust({ ask, file, lines, skip, stats, signal, onStep, onEvent,
         onEvent({ type: 'raised', pass, round: n, file, count: claims.length });
         for (const claim of claims) {
           stats.review.proposed++;
-          onStep({ pass, round: n, doing: `checking "${claim.title.trim().slice(0, 60)}"` });
-          const reason = await confirmed(ask, lines, claim, known.about);
-          if (reason !== null) found.push({ claim, reason });
-          onEvent({ type: 'verdict', pass, file, line: claim.at, title: claim.title.trim().slice(0, 80), kept: reason !== null });
+          found.push(claim);
         }
       }
     } catch (err) {
@@ -76,12 +72,6 @@ async function exhaust({ ask, file, lines, skip, stats, signal, onStep, onEvent,
     }
   }
   return { found, failed };
-}
-
-async function confirmed(ask, lines, claim, about) {
-  const around = lines.slice(Math.max(0, claim.at - 6), claim.at + 5).map(redact).join('\n');
-  const answer = await ask(`${about ? `${about}\n\n` : ''}Code:\n${around}\n\nSomeone claims this line allows "${claim.title}":\n${claim.line}\n\nIs the claim true? It is true only if the line itself is unsafe: a value an outsider could control reaches it and does harm, or it exposes something secret.\nAnswer in JSON as {"reason": "<one sentence>", "true_claim": true or false}.`, object({ reason: text, true_claim: { type: 'boolean' } }));
-  return answer.true_claim === true ? String(answer.reason ?? '') : null;
 }
 
 // Forgets the model's earlier findings in a file, except ones you have acted on.
@@ -97,14 +87,14 @@ function clear(data, file, lines) {
   };
 }
 
-const reviewFinding = (lines, claim, reason) => ({
+const reviewFinding = (lines, claim) => ({
   by: 'model', title: claim.title.trim().slice(0, 80), severity: claim.severity, startLine: claim.at, endLine: claim.at,
-  why: claim.why, flow: [], evidence: `Line ${claim.at}: ${claim.line}`, fix: claim.fix, note: reason,
+  why: claim.why, flow: [], evidence: `Line ${claim.at}: ${claim.line}`, fix: claim.fix, note: '',
   remediation: { title: claim.fix, before: claim.line, after: '', effort: '', test: '' }, decision: null, fixStatus: 'todo',
 });
 
-// Lines in a file that already have a finding, so the code review looks elsewhere.
-const flagged = (data, file, lines) => [...data.findings.filter((f) => f.file === file), ...(data.codeResults[file]?.findings ?? [])].map((f) => lineAt(lines, f.startLine));
+// Lines the model's own review already covers, such as ones you have decided on.
+const flagged = (data, file, lines) => (data.codeResults[file]?.findings ?? []).filter((f) => !untouched(f)).map((f) => lineAt(lines, f.startLine));
 
 // Works through the files, reporting after each one. `current` and `apply` let you keep
 // deciding on findings while it runs. Unchanged files are skipped unless `force` is set.
@@ -117,19 +107,17 @@ export async function llmScan({ ask, files, readLines, current, apply, onStep = 
     const done = current().codeResults[file]?.modelHash === stamp(lines);
     return force || !done ? [{ file, lines }] : [];
   });
-  const stats = { files: Math.min(todo.length, MAX_FILES), left: Math.max(0, todo.length - MAX_FILES), rounds: 0, failed: 0, review: { proposed: 0, kept: 0 } };
+  const stats = { files: Math.min(todo.length, MAX_FILES), left: Math.max(0, todo.length - MAX_FILES), rounds: 0, failed: 0, review: { proposed: 0 } };
   let finished = 0;
   // One agent per file. Results are written without waiting in between, so agents cannot undo each other.
   await pool(todo.slice(0, MAX_FILES), agents, async ({ file, lines }, i, agent) => {
-    // Lines that already have a finding, from CodeQL for instance, are not raised again.
     const skip = flagged(current(), file, lines);
     const review = await exhaust({ ask, file, lines, skip, stats, signal, onEvent, known: { about: context(file) }, rounds: rounds === 'all' ? MAX_ROUNDS : rounds, onStep: (step) => onStep({ ...step, file, agent, n: finished, total: stats.files }) });
     let data = clear(current(), file, lines);
-    const found = review.found.map(({ claim, reason }) => reviewFinding(lines, claim, reason));
-    stats.review.kept += found.length;
+    const found = review.found.map((claim) => reviewFinding(lines, claim));
     const before = data.codeResults[file]?.findings ?? [];
     // A file with a failed chunk is tried again next time.
-    data = { ...data, codeResults: { ...data.codeResults, [file]: { findings: [...before, ...found.filter((f) => !before.some((o) => o.startLine === f.startLine))], hash: hashOf(lines), summary: 'The model raised nothing more that it could confirm. That does not mean the file is safe.', modelHash: review.failed ? '' : stamp(lines) } } };
+    data = { ...data, codeResults: { ...data.codeResults, [file]: { findings: [...before, ...found.filter((f) => !before.some((o) => o.startLine === f.startLine))], hash: hashOf(lines), summary: 'The AI review has nothing that passed validation here. That does not mean the file is safe.', modelHash: review.failed ? '' : stamp(lines) } } };
     apply(data);
     finished++;
     onStep({ agent, done: true, n: finished, total: stats.files });

@@ -7,7 +7,7 @@ import path from 'node:path';
 export const SETTINGS = [
   { key: 'model', label: 'Model', values: ['claude-opus-5-6', 'claude-sonnet-5-6', 'claude-haiku-5-5', 'claude-fable-5-2'], help: 'Used with a proxy when Proxy model name is empty. Not used by the local model.' },
   { key: 'customModel', label: 'Proxy model name', type: 'text', help: 'The model to ask for, as your proxy names it. If empty, Model below is used.' },
-  { key: 'apiUrl', label: 'Proxy URL', type: 'text', help: 'Empty means the local model. Otherwise a LiteLLM proxy, such as http://localhost:4000 (https, or http on this computer only). Your code and the key below are sent there.' },
+  { key: 'apiUrl', label: 'Proxy URL', type: 'text', help: 'Empty means the local model. Otherwise a LiteLLM proxy, or AWS Bedrock such as https://bedrock-runtime.<region>.amazonaws.com/openai/v1. Your code and the key below are sent there.' },
   { key: 'apiKey', label: 'Proxy key', type: 'secret', help: 'Only a key typed here is sent. Saved as plain text, readable only by you.' },
   { key: 'test', label: 'Test connection', type: 'action', persist: false, help: 'Press Enter to send one short question to the proxy, or to the local model if no URL is set.' },
   { key: 'effort', label: 'Thinking effort', values: ['low', 'medium', 'high', 'xhigh'], help: 'Higher thinks longer and uses more tokens.' },

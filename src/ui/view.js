@@ -39,6 +39,8 @@ export function rows({ threats, findings, reviewed }) {
     if (!mine.length) out.push({ threat, finding: null, status: threat.id in reviewed ? 'none' : 'unreviewed' });
     for (const finding of mine) out.push({ threat, finding, status: finding.decision ?? 'open' });
   }
+  // Code findings need no threat.
+  for (const finding of findings.filter((f) => !threats.some((t) => t.id === f.threatId))) out.push({ threat: null, finding, status: finding.decision ?? 'open' });
   return out;
 }
 
@@ -116,8 +118,9 @@ const meter = (n, total, w, style) => {
 };
 
 function overview(state, widths) {
-  const list = rows(state.data);
-  const found = list.filter((r) => r.finding);
+  // The AI review's findings are kept by file, so they are added to those that have a threat or an alert.
+  const reviewed = Object.values(state.data.codeResults ?? {}).flatMap((r) => r.findings).map((finding) => ({ finding, status: finding.decision ?? 'open' }));
+  const found = [...rows(state.data).filter((r) => r.finding), ...reviewed];
   const real = found.filter((r) => r.status !== 'false_positive');
   const severity = [heading('BY SEVERITY', 'brand'), [],
     ...SEVERITIES.flatMap((s) => [[[SHORT[s].padEnd(6), s], ...meter(real.filter((r) => r.finding.severity === s).length, real.length, widths[0], s)], []]),
@@ -142,7 +145,7 @@ const KEYS = [['click', 'open a tab, or pick a threat, file or finding'], ['Shif
   ['Tab ← →', 'switch column'], ['j k ↑ ↓', 'move or scroll the column'], ['wheel', 'move or scroll the column'],
   ['THREAT MODEL', '[ ] section, Enter follow, o open code, ⌫ back, e edit, n new, PgUp PgDn scroll'], ['', 's fix status, p copy fix, r review threat, x export plan'],
   ['r', 'review the chosen file (SECURE CODE REVIEW), PgUp PgDn scroll code'], ['a', 'accept the finding'], ['f', 'mark as false positive'], ['u', 'undo your decision'],
-  ['GRAPHS', 'v calls or imports, d depth, e export file, w export all, r rebuild'], ['ARTIFACTS', 't threats, c code, s SARIF, h chat'],
+  ['GRAPHS', 'v calls, imports or data flow, d depth, e export file, w export all, r rebuild'], ['ARTIFACTS', 't threats, c code, s SARIF, h chat'],
   ['Esc', 'stop a review, or back to Chat'], ['q', 'quit'],
   ['In Settings', 'j k pick, Enter or ← → change, or click'], ['In Chat', 'Enter send, Esc stop or leave, ↑ ↓ scroll, Ctrl+C quit']];
 
@@ -206,7 +209,7 @@ function threatHints(state) {
   if (state.tm.form) return [['Enter', 'next / save'], ['↑↓', 'field'], ['Ctrl+S', 'save'], ['Esc', 'cancel']];
   const own = [[['e', 'edit'], ['n', 'new']], [], [], [['e', 'edit'], ['n', 'new']], [['e', 'edit'], ['n', 'new']],
     [['s', 'status'], ['p', 'copy'], ['r', state.local ? 'rescan' : 'review'], ['x', 'plan']]][state.tm.section];
-  if (state.tm.section === 0) return [['[ ]', 'section'], ['j/k', 'move'], ['Tab', 'column'], ['a', 'accept'], ['f', 'false+'], ['o', 'code'], ['r', state.local ? 'rescan' : 'review'], ['⌫', 'back']];
+  if (state.tm.section === 0) return [['[ ]', 'section'], ['j/k', 'move'], ['Tab', 'column'], ['o', 'code'], ['r', state.local ? 'rescan' : 'review'], ['⌫', 'back']];
   return [['[ ]', 'section'], ['j/k', 'move'], ['o', 'code'], ['Tab', 'column'], ['Enter', 'follow'], ['⌫', 'back'], ...own];
 }
 
@@ -223,7 +226,7 @@ export function frame(state, cols, rowCount) {
   if (state.tab === ARTIFACTS && !narrow) shown.pop();
   const widths = [CHAT, PREFS, HELP].includes(state.tab) ? [w] : state.tab === ARTIFACTS && !narrow ? [side + 8, w - side - 9] : shown.map((c) => three[c]);
 
-  const height = rowCount - (state.tab === THREATS ? 13 : [CODE, GRAPHS, ARTIFACTS].includes(state.tab) ? 8 : 7);
+  const height = rowCount - (state.tab === THREATS ? 14 : [CODE, GRAPHS, ARTIFACTS].includes(state.tab) ? 9 : 8);
   const list = rows(state.data);
   let blocks;
   let code;
@@ -240,7 +243,7 @@ export function frame(state, cols, rowCount) {
     const { lines, at } = settingsLines(state, w - 2);
     blocks = [lines.slice(Math.max(0, Math.min(at - height + 6, lines.length - height)))];
   } else if (state.tab === HELP) {
-    blocks = [[heading('KEYS', 'brand'), [], ...KEYS.map(([k, d]) => [[`  ${k.padEnd(12)}`, 'tealBold'], [d]])]];
+    blocks = [[heading('KEYS', 'brand'), [], ...KEYS.map(([k, d]) => [[`  ${k.padEnd(13)}`, 'tealBold'], [d]])]];
   } else if (state.tab === OVERVIEW) {
     const all = overview(state, three.map((n) => n - 2));
     blocks = narrow ? [all.flatMap((b) => [...b, []])] : all;
@@ -267,6 +270,7 @@ export function frame(state, cols, rowCount) {
     [['╭' + '─'.repeat(w) + '╮', 'frame']],
     full(spread([[' ◆ minutes', 'brand'], ['  threat model + code review', 'dim'], [`  ▸ ${state.data.repo}`, 'blue']],
       state.scanning ? [[`${state.scanning}  `, 'amber']] : counts.length ? counts : state.data.findings.length + fileFindings.length ? [['all triaged ✓  ', 'greenBold']] : [], w)),
+    [['├' + '─'.repeat(w) + '┤', 'frame']],
     full([[' ', ''], ...tabs]),
     ...(code?.bar ? [divider('┬'), full(code.bar), divider('┴'), full(code.path)] : []),
     rule('├', '┬', '┤'),
@@ -278,10 +282,17 @@ export function frame(state, cols, rowCount) {
   }
   out.push(rule('├', '┴', '┤'),
     full(spread((state.flash ? [['✓', state.flash]] : state.edit ? [['Enter', 'save'], ['Esc', 'cancel'], ['Ctrl+U', 'clear']] : state.tab === THREATS ? threatHints(state) : state.local && state.tab === CODE ? [['r', 'rescan'], ...HINTS[CODE].slice(1)] : HINTS[state.tab])
-      .flatMap(([k, d]) => [[` ${k}`, 'tealBold'], [` ${d} `, 'dim']]), [[` ◈ ${state.settings.session} `, 'purple']], w)),
+      .reduce((kept, [k, d]) => (kept.room >= width(k) + width(d) + 3 ? { room: kept.room - width(k) - width(d) - 3, spans: [...kept.spans, [` ${k}`, 'tealBold'], [` ${d} `, 'dim']] } : { ...kept, room: 0 }), { room: w - width(state.settings.session) - (state.usage ? 30 : 4), spans: [] }).spans, [...(state.usage ? [[` ctx ${short(state.usage.context)}${state.usage.window ? `/${short(state.usage.window)}` : ''} · ${short(state.usage.tokens)} tokens `, 'dim']] : []), [` ◈ ${state.settings.session} `, 'purple']], w)),
     [['╰' + '─'.repeat(w) + '╯', 'frame']]);
   return out;
 }
+
+// 950, 8.2k, 1.3M
+export const short = (n) => (n < 1000 ? `${n}` : n < 1e6 ? `${+(n / 1000).toFixed(1)}k` : `${+(n / 1e6).toFixed(1)}M`);
+
+// The whole screen as one write. Each line is cleared before it is written, never after: once a line has
+// filled the last column, some terminals apply "clear to the end" to that column and wipe the right border.
+export const redraw = (lines, rows) => `\x1b[?2026h\x1b[H${lines.map((l) => `\x1b[K${l}`).join('\r\n')}${lines.length < rows ? '\r\n\x1b[J' : ''}\x1b[?2026l`;
 
 export function render(state, cols, rowCount, { color = false } = {}) {
   if (cols < MIN_COLS || rowCount < MIN_ROWS) return [`Too small: need ${MIN_COLS}x${MIN_ROWS}. q quits.`.slice(0, cols)];

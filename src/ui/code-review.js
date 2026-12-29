@@ -16,7 +16,7 @@ export const focusFor = (column) => [0, 1, 3][column];
 // `source` is the saved object, so a decision is written back where it came from.
 const findingsOf = (data, file) => [
   ...(data.codeResults?.[file]?.findings ?? []).map((f) => ({ ...f, file, source: f })),
-  ...(data.findings ?? []).filter((f) => f.file === file).map((f) => ({ ...f, source: f, threat: f.threatId })),
+  ...(data.findings ?? []).filter((f) => f.file === file).map((f) => ({ ...f, source: f, threat: f.threatId, tag: (data.threats ?? []).some((t) => t.id === f.threatId) ? f.threatId : f.by === 'codeql' ? 'CodeQL' : '' })),
 ].sort((a, b) => a.startLine - b.startLine);
 
 const SEVERITIES = ['critical', 'high', 'medium', 'low'];
@@ -116,10 +116,12 @@ export function codeColumns(data, code, widths, height, tick) {
     const target = { finding: i };
     const mark = [on ? '▌' : ' ', 'teal', target];
     if (on) from = left.length;
-    wrap(`${f.severity.toUpperCase()}  ${f.threat ? `[${f.threat}] ` : ''}${f.title}`, widths[0] - 3)
+    wrap(`${f.severity.toUpperCase()}  ${f.tag ? `[${f.tag}] ` : ''}${f.title}`, widths[0] - 3)
       .forEach((t, n) => left.push([mark, [` ${t}`, n ? (on ? 'bold' : '') : f.severity, target]]));
     const [label, style] = STATUS[f.decision ?? 'open'];
-    left.push([mark, [` ${f.file.split('/').at(-1)}:${f.startLine}  `, 'dim', target], [label, style, target]], []);
+    // An open finding that has been validated shows the verdict in place of "open".
+    const state = !f.decision && f.verdict ? [`● ${f.verdict}`, f.verdict === 'confirmed' ? 'green' : 'amber'] : [label, style];
+    left.push([mark, [` ${f.file.split('/').at(-1)}:${f.startLine}  `, 'dim', target], [...state, target]], []);
   });
   if (!all.length) left.push([['No findings yet.', 'dim']], [['Pick a file and press r.', 'dim']]);
 
@@ -160,7 +162,7 @@ export function codeColumns(data, code, widths, height, tick) {
   if (f) {
     const [label, style] = STATUS[f.decision ?? 'open'];
     para(f.title, 'bold');
-    right.push([[` ${f.severity.toUpperCase()} `, `${f.severity}Bar`], [f.threat ? ` threat ${f.threat}${f.by === 'model' ? ' · by model' : f.by === 'codeql' ? ' · CodeQL' : ''}` : ' file review', 'purple']]);
+    right.push([[` ${f.severity.toUpperCase()} `, `${f.severity}Bar`], [f.by === 'codeql' ? ' CodeQL' : f.threat ? ` threat ${f.threat}${f.by === 'model' ? ' · by model' : ''}` : ' file review', 'purple']]);
     para(`${file} lines ${f.startLine}-${f.endLine}`, 'blue');
     right.push([[label, style], ['  ·  from reading code, not tested', 'dim']]);
     head('WHY IT MATTERS');
@@ -173,8 +175,13 @@ export function codeColumns(data, code, widths, height, tick) {
       head('DATA FLOW');
       f.flow.forEach((step, i) => para(`${i ? '↓ ' : '● '}${step}`, i === f.flow.length - 1 ? 'critical' : 'amber'));
     }
+    if (f.verdict || f.also) {
+      head('VALIDATION', f.verdict === 'confirmed' ? 'greenBold' : 'high');
+      if (f.verdict) para(f.verdict === 'confirmed' ? 'Confirmed by the AI (it may be wrong).' : 'Unproven: check this one yourself.');
+      if (f.also) para(`Found independently by ${f.also} too.`, 'green');
+    }
     if (f.note) {
-      head(f.by === 'codeql' ? 'CODEQL AND THE MODEL' : 'WHY THE MODEL KEPT IT (may be wrong)', 'purple');
+      head(f.by === 'codeql' ? 'CODEQL AND THE MODEL' : 'REASON', 'purple');
       para(f.note);
     }
     head('EVIDENCE', 'high');

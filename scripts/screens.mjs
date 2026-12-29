@@ -1,0 +1,131 @@
+// Draws every screen of the app with made-up sample data, as ANSI text, for screenshots.py to turn into PNGs.
+import { initialState, update, render, CHAT, CODE, THREATS, GRAPHS } from '../src/ui/view.js';
+import { demo, demoFiles } from '../src/ui/demo.js';
+import { threatReport, codeReport, dfdReport, sarif, remediationPlan } from '../src/ui/artifacts.js';
+import { statement } from '../src/scan/statement.js';
+import { dfdMermaid, flowLine } from '../src/scan/dfd.js';
+import { buildGraph } from '../src/analysis/graph.js';
+import { readGraph } from '../src/analysis/knowledge.js';
+import { hashOf } from '../src/shared/hash.js';
+import { DEFAULTS } from '../src/project/settings.js';
+
+const COLS = 140;
+const ROWS = 42;
+
+const files = {
+  ...demoFiles(),
+  'app.py': ['from api import invoices, orders, refunds', 'from webhooks import verify', 'app = FastAPI()'],
+  'db.py': ['from sqlalchemy import create_engine', 'def query(sql, **values):', '    return engine.execute(sql, values)'],
+};
+files['api/invoices.py'][0] = 'from db import query';
+files['api/orders.py'][0] = 'from db import query';
+files['webhooks/verify.py'][0] = 'from db import query';
+const names = Object.keys(files).sort();
+const readFile = (f) => files[f];
+
+const flows = [
+  ['Customer', 'Invoice API', 'invoice_id from the URL', 'api/invoices.py', 40, true],
+  ['Invoice API', 'Customer', 'the whole invoice', 'api/invoices.py', 47, true],
+  ['Customer', 'Order API', 'search text from the query string', 'api/orders.py', 19, true],
+  ['Order API', 'Order database', 'SQL statement', 'api/orders.py', 22, false],
+  ['Payment provider', 'Webhook handler', 'body and signature header', 'webhooks/verify.py', 7, true],
+  ['Support agent', 'Refund API', 'order_id to refund', 'api/refunds.py', 1, true],
+  ['Refund API', 'Payment provider', 'refund request', 'api/refunds.py', 2, true],
+  ['Invoice API', 'Data access', 'call to query()', 'db.py', 2, false],
+].map(([from, to, data, file, line, crosses], i) => ({ id: `F${i + 1}`, from, to, data, file, line, crosses }));
+const dfd = {
+  externals: ['Customer', 'Support agent', 'Payment provider'],
+  stores: ['Order database'],
+  processes: [['Invoice API', 'api/invoices.py'], ['Order API', 'api/orders.py'], ['Refund API', 'api/refunds.py'], ['Webhook handler', 'webhooks/verify.py'], ['Data access', 'db.py']]
+    .map(([name, file], i) => ({ id: `P${i + 1}`, name, files: [file] })),
+  flows,
+};
+
+const threat = (id, flow, stride, severity, title, file, actor, asset, parts, mitigation) => ({
+  id, stride, severity, title, files: [file], actors: [actor], assets: [asset], likelihood: severity === 'medium' ? 2 : 3, impact: severity === 'critical' ? 4 : 3,
+  preconditions: [parts.prerequisites], mitigation, flow: flowLine(flows[flow]),
+  description: statement({ ...parts, stride, source: demo.actors.find((a) => a.id === actor).name, asset: demo.assets.find((a) => a.id === asset).name }),
+});
+const threats = [
+  threat('D-4f1a2c', 0, 'Elevation of privilege', 'critical', "Read another user's invoice", 'api/invoices.py', 'A1', 'D1',
+    { prerequisites: 'with a normal account', action: 'request an invoice by another ID', impact: "reading another customer's invoice", goal: 'confidentiality' }, 'Return 404 unless the invoice belongs to the signed-in user.'),
+  threat('D-9b07de', 2, 'Tampering', 'high', 'SQL injection in order search', 'api/orders.py', 'A1', 'D2',
+    { prerequisites: 'with access to the search box', action: 'send SQL in the search text', impact: 'changed or leaked order records', goal: 'integrity' }, 'Use bound parameters for every query.'),
+  threat('D-13c8a0', 5, 'Repudiation', 'medium', 'Deny issuing a refund', 'api/refunds.py', 'A2', 'D3',
+    { prerequisites: 'who has access to the support console', action: 'issue a refund and deny it', impact: 'money leaving with no record of who sent it', goal: 'integrity' }, 'Write an audit log entry for every refund.'),
+  threat('D-77e5b1', 4, 'Spoofing', 'medium', 'Forge a payment webhook', 'webhooks/verify.py', 'A3', 'D3',
+    { prerequisites: 'who can reach the webhook URL', action: 'send a forged payment event', impact: 'an unpaid order being marked paid', goal: 'integrity' }, 'Verify the signature with a constant-time comparison.'),
+];
+
+// Two alerts as CodeQL reports them, and one finding from the AI review.
+const [owner, sql, timing] = demo.findings;
+const findings = [sql, timing].map((f, i) => ({ ...f, threatId: `Q-5a1e90c${i}`, by: 'codeql', query: ['py/sql-injection', 'py/timing-attack'][i], verdict: i ? 'unproven' : 'confirmed',
+  note: `CodeQL rule ${['py/sql-injection', 'py/timing-attack'][i]}. The model ${i ? 'doubts it can be exploited (it may be wrong): the gain to an attacker is very small.' : 'agrees it can be exploited: q reaches the statement unchanged.'}`,
+  also: i ? '' : 'the AI review', reach: i ? '' : 'Reached through: search() in api/orders.py > query() in db.py' }));
+const { threatId, ...found } = owner;
+const codeResults = Object.fromEntries(names.map((file) => [file, { findings: [], hash: hashOf(files[file]), summary: 'The AI review has nothing that passed validation here. That does not mean the file is safe.' }]));
+codeResults['api/invoices.py'].findings = [{ ...found, by: 'model', verdict: 'confirmed', also: '', note: 'The ID comes straight from the URL and nothing compares the owner with the signed-in user.' }];
+
+const fn = (id, file, label, line) => ({ id, label, source_file: file, source_location: `L${line}` });
+const calls = [fn('a', 'api/invoices.py', 'get_invoice()', 42), fn('b', 'api/orders.py', 'search()', 19), fn('c', 'db.py', 'query()', 2), fn('d', 'webhooks/verify.py', 'verify()', 7)];
+const knowledge = readGraph({ nodes: calls, links: [...calls.map((n) => ({ source: 'file', target: n.id, relation: 'contains' })), ...['a', 'b', 'd'].map((source) => ({ source, target: 'c', relation: 'calls' }))] }, names);
+
+const reports = new Map();
+const data = {
+  ...demo, repo: 'payments-api', files: names, readFile, knowledge, dfd, threats, findings, codeResults,
+  hld: { overview: 'A small payments API: customers read invoices and search orders, support staff issue refunds, and the payment provider reports payments by webhook.', graph: '', summaries: {}, lld: {} },
+  boundaries: ['internet > API', 'API > order database', 'API > payment provider'],
+  reviewed: Object.fromEntries(threats.map((t) => [t.id, 'Written from the data flow diagram.'])),
+  buildGraph: () => buildGraph(names, readFile),
+  artifacts: { list: () => [...reports.keys()], read: (n) => reports.get(n), write: (kind, ext, text) => { const n = `${kind}-20261229-1.${ext}`; reports.set(n, text); return n; } },
+};
+for (const [kind, ext, build] of [['threat-report', 'md', threatReport], ['code-report', 'md', codeReport], ['dfd', 'md', dfdReport], ['remediation-plan', 'md', remediationPlan], ['findings', 'sarif', sarif]]) data.artifacts.write(kind, ext, build(data));
+data.artifacts.write('dfd', 'mmd', dfdMermaid(dfd));
+
+function start(tab, change = {}) {
+  let state = initialState(data);
+  state = { ...state, local: true, model: 'example-model via proxy', usage: { context: 6400, window: 0, tokens: 184_000 },
+    settings: { ...DEFAULTS, apiUrl: 'https://llm-proxy.example.com/v1', customModel: 'example-model', apiKey: 'made-up-key-0000', session: 'payments-review' } };
+  state.chat.log.push({ kind: 'note', text: 'Type /scan to scan this folder.' });
+  return { ...(tab ? update(state, String(tab + 1)) : state), ...change };
+}
+const press = (state, ...keys) => keys.reduce((s, k) => update(s, k), state);
+const section = (n) => press(start(THREATS), ...Array(n).fill(']'));
+
+const talk = start(CHAT);
+talk.chat.log.push(
+  { kind: 'note', text: 'Context loaded: README.md, requirements.txt; 2 earlier decision(s).' },
+  { kind: 'note', text: 'Data flow diagram: 3 external, 5 process(es), 1 store(s), 8 flow(s).' },
+  { kind: 'note', text: 'Scan finished. CodeQL alerts: 2. AI review: 3 raised; validation confirmed 1, left 0 unproven, rejected 2. Threats: 4.' },
+  { kind: 'user', text: 'which finding should I fix first?' },
+  { kind: 'assistant', text: 'Fix the missing ownership check in api/invoices.py first.\n\n- Any signed-in user can read any invoice by changing the ID.\n- The fix is one line:\n\n```\nif inv is None or inv.owner_id != user.id:\n    raise HTTPException(404)\n```\n\nThen bind the SQL parameters in api/orders.py.' },
+);
+
+const agent = (file, doing, pass, stage, seconds) => ({ file, doing, pass, stage, round: 0, since: Date.now() - seconds * 1000 });
+const scanning = start(CHAT, {
+  scanning: 'step 8/10 · code review · 4 agents',
+  progress: { steps: 10, stage: 8, pass: 'code review', n: 3, total: 7, file: '', doing: '', limit: 4, prompts: 41, tokens: 5200, started: Date.now() - 96_000,
+    agents: { 1: agent('api/orders.py', 'looking for more', 'code review', 8, 7), 2: agent('api/refunds.py', 'looking for more', 'code review', 8, 4), 3: agent('db.py', 'looking for more', 'code review', 8, 3), 4: agent('webhooks/verify.py', 'looking for more', 'code review', 8, 9) } },
+});
+
+const graphs = press(start(GRAPHS), 'j', 'j');
+const screens = {
+  '01-welcome': start(CHAT),
+  '02-chat': talk,
+  '03-scan-progress': scanning,
+  '04-threats': section(0),
+  '05-entry-points': section(1),
+  '06-exit-points': section(2),
+  '07-threat-actors': section(3),
+  '08-assets': section(4),
+  '09-remediations': section(5),
+  '10-secure-code-review': start(CODE),
+  '11-graph-calls': graphs,
+  '12-graph-imports': press(graphs, 'v'),
+  '13-graph-data-flow': press(graphs, 'v', 'v'),
+  '14-artifacts': start(4),
+  '15-overview': start(5),
+  '16-settings': start(6, { setting: 1 }),
+  '17-help': start(7),
+};
+process.stdout.write(JSON.stringify({ cols: COLS, rows: ROWS, screens: Object.fromEntries(Object.entries(screens).map(([name, state]) => [name, render(state, COLS, ROWS, { color: true })])) }));

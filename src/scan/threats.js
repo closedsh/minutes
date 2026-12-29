@@ -1,56 +1,70 @@
-// Threats that no CodeQL alert shows, such as a missing login or rate limit. They are written from the
-// design and the knowledge graph: what comes in, who calls whom, and what leaves.
+// The threat model. Threats are written from the data flow diagram, one process at a time, then for the
+// project as a whole. The code review's findings are kept apart.
 import { pool } from '../shared/pool.js';
 import { hashOf } from '../shared/hash.js';
 import { object, oneOf, text, shape } from './model-review.js';
 import { STRIDE } from '../project/schema.js';
-import { statement, GOALS, PARTS } from './statement.js';
+import { statement, problems, GOALS, PARTS } from './statement.js';
+import { flowLine } from './dfd.js';
 import { callsOf } from '../analysis/knowledge.js';
 
 const SEVERITY = ['critical', 'high', 'medium', 'low'];
 const short = (s, n = 200) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, n);
 const include = (list, item) => (!item || list.some((x) => x.id === item.id) ? list : [...list, item]);
 
-// One agent per file that takes input.
+// One agent per process of the diagram.
 export async function designThreats({ ask, files, current, apply, knowledge, brief = '', actors, assets, agents = 1, signal, onStep = () => {}, onEvent = () => {} }) {
-  const { hld, entries = [], exits = [], boundaries = [], findings = [] } = current();
-  if (!hld) return 0;
-  // Each file that takes input, then the project as a whole (null).
-  const todo = [...files.filter((f) => entries.some((e) => e.file === f) || hld.lld?.[f]), null];
+  const { hld, dfd, boundaries = [] } = current();
+  if (!hld || !dfd) return 0;
+  // Each process of the diagram, then the project as a whole (null).
+  const todo = [...dfd.processes, null];
   const made = new Map();
   let finished = 0;
   let failed = 0;
-  await pool(todo, agents, async (file, i, agent) => {
+  let refused = 0;
+  await pool(todo, agents, async (process, i, agent) => {
     signal?.throwIfAborted();
-    onStep({ pass: 'threats', doing: file ? 'writing threats from the graphs' : 'looking at the project as a whole', file: file ?? '', agent, n: finished, total: todo.length, round: 0 });
+    const file = process?.files[0] ?? '';
+    onStep({ pass: 'threats', doing: process ? `writing threats for ${short(process.name, 40)}` : 'looking at the project as a whole', file, agent, n: finished, total: todo.length, round: 0 });
     try {
-      const lld = hld.lld?.[file];
-      const at = (items) => items.filter((x) => x.file === file).map((x) => `${x.name} (line ${x.line}: ${x.data})`).join(', ');
-      const known = findings.filter((f) => f.file === file && f.by === 'codeql').map((f) => `${f.title} at line ${f.startLine}`);
-      const reviewed = [...findings, ...Object.entries(current().codeResults ?? {}).flatMap(([name, r]) => r.findings.map((f) => ({ ...f, file: name })))];
-      const design = file === null ? [brief, `Project: ${short(hld.overview, 700)}`, boundaries.length && `Trust boundaries: ${boundaries.join('; ')}`,
-        entries.length && `Ways in: ${entries.slice(0, 20).map((e) => `${e.name} (${e.file})`).join(', ')}`, exits.length && `Data leaves at: ${exits.slice(0, 20).map((e) => `${e.name} (${e.file})`).join(', ')}`,
-        reviewed.length && `Already found: ${reviewed.slice(0, 25).map((f) => `${f.title} (${f.file})`).join('; ')}`,
-        `Threat actors: ${actors.map((a) => a.name).join(', ')}`, `Assets: ${assets.map((a) => a.name).join(', ')}`].filter(Boolean).join('\n').slice(0, 6000) : [`Project: ${short(hld.overview, 500)}`, boundaries.length && `Trust boundaries: ${boundaries.join('; ')}`, hld.summaries?.[file] && `File ${file}: ${hld.summaries[file]}`,
-        at(entries) && `Ways in: ${at(entries)}`, at(exits) && `Data leaves at: ${at(exits)}`, callsOf(knowledge, file),
-        lld?.functions.length && `Functions:\n${lld.functions.map((f) => `- ${f.name}: takes ${f.input}; checks ${f.checks}; does ${f.danger}`).join('\n')}`,
-        lld?.flows.length && `Data flows: ${lld.flows.join(' | ')}`, lld?.missing.length && `Missing controls: ${lld.missing.join('; ')}`,
-        `Threat actors: ${actors.map((a) => a.name).join(', ')}`, `Assets: ${assets.map((a) => a.name).join(', ')}`].filter(Boolean).join('\n').slice(0, 5000);
-      const fields = { title: text, stride: oneOf(STRIDE), severity: oneOf(SEVERITY), actor: oneOf(actors.map((a) => a.name)), asset: oneOf(assets.map((a) => a.name)), prerequisites: text, action: text, impact: text, goal: oneOf(GOALS), fix: text };
+      const flows = process ? dfd.flows.filter((f) => f.from === process.name || f.to === process.name).slice(0, 25) : dfd.flows.filter((f) => f.crosses).slice(0, 30);
+      const lld = (process?.files ?? []).flatMap((f) => (hld.lld?.[f] ? [[f, hld.lld[f]]] : [])).slice(0, 6);
+      const design = [!process && brief, `Project: ${short(hld.overview, 600)}`, boundaries.length && `Trust boundaries: ${boundaries.join('; ')}`,
+        `External entities: ${dfd.externals.join(', ')}`, dfd.stores.length && `Data stores: ${dfd.stores.join(', ')}`,
+        process ? `The process "${process.name}" (${process.files.slice(0, 5).join(', ')})` : `Processes: ${dfd.processes.map((p) => p.name).join(', ')}`,
+        flows.length && `Data flows:\n${flows.map(flowLine).join('\n')}`,
+        ...(process ? process.files.slice(0, 4).map((f) => callsOf(knowledge, f)) : []),
+        lld.length && `Functions:\n${lld.flatMap(([, d]) => d.functions.map((f) => `- ${f.name}: takes ${f.input}; checks ${f.checks}; does ${f.danger}`)).join('\n')}`,
+        lld.some(([, d]) => d.missing.length) && `Missing controls: ${lld.flatMap(([, d]) => d.missing).join('; ')}`,
+        `Threat actors: ${actors.map((a) => a.name).join(', ')}`, `Assets: ${assets.map((a) => a.name).join(', ')}`].filter(Boolean).join('\n').slice(0, 6000);
+      const ids = flows.map((f) => f.id);
+      const fields = { title: text, stride: oneOf(STRIDE), severity: oneOf(SEVERITY), actor: oneOf(actors.map((a) => a.name)), asset: oneOf(assets.map((a) => a.name)), prerequisites: text, action: text, impact: text, goal: oneOf(GOALS), fix: text, ...(process && ids.length && { flow: oneOf(ids) }) };
       const example = { items: [Object.fromEntries(Object.entries(fields).map(([k, v]) => [k, v.enum ? v.enum.join(' | ') : `<${k}>`]))] };
-      const answer = await ask(shape(`${design}\n\n${file === null ? 'Look at the project as a whole: authentication, authorization between users, secrets, configuration, dependencies, logging and how separate weaknesses combine. List the threats not already covered above' : 'Using only this, list the threats against ' + file}${known.length ? ` that are not already covered by these CodeQL results: ${known.join('; ')}` : ''}. Think of each STRIDE kind. For each, ${PARTS} Use an empty list if there is nothing more.`, example),
-        object({ items: { type: 'array', maxItems: 3, items: object(fields) } }));
-      for (const item of answer.items ?? []) {
+      const what = process
+        ? 'Using only this, apply STRIDE to the data flow diagram around this process and list its threats. A process can have all six kinds; a data flow can be tampered with, disclosed or denied; a data store can also be repudiated; an external entity can be spoofed or deny what it did. Look first at flows that cross a trust boundary. Name the flow each threat uses.'
+        : 'Look at the diagram as a whole: authentication, authorization between users, secrets, configuration, dependencies, logging and how separate weaknesses combine. List the threats to it.';
+      const answer = await ask(shape(`${design}\n\n${what} For each threat, ${PARTS} Use an empty list if there is nothing more.`, example),
+        object({ items: { type: 'array', maxItems: 4, items: object(fields) } }));
+      for (let item of answer.items ?? []) {
         if (!short(item.title)) continue;
+        // Parts that break the sentence are asked for once more, and dropped if they still do.
+        const wrong = problems(item);
+        if (wrong.length) {
+          const fixed = await ask(shape(`A threat statement was written in parts that break its grammar: ${wrong.join('; ')}.\n${JSON.stringify({ prerequisites: item.prerequisites, action: item.action, impact: item.impact })}\nRewrite them with the same meaning. ${PARTS}`, { prerequisites: 'with ...', action: '<verb ...>', impact: '<result>' }),
+            object({ prerequisites: text, action: text, impact: text }));
+          item = { ...item, ...fixed };
+          if (problems(item).length) { refused++; continue; }
+        }
         const actor = actors.find((a) => a.name === item.actor) ?? actors[0];
         const asset = assets.find((a) => a.name === item.asset) ?? assets[0];
         const severity = SEVERITY.includes(item.severity) ? item.severity : 'medium';
         const stride = STRIDE.includes(item.stride) ? item.stride : 'Tampering';
         const rank = 4 - SEVERITY.indexOf(severity);
-        const id = `D-${hashOf([file ?? 'project', stride, short(item.title, 80).toLowerCase()]).slice(0, 6)}`;
+        const flow = flows.find((f) => f.id === item.flow);
+        const id = `D-${hashOf([process?.name ?? 'project', stride, short(item.title, 80).toLowerCase()]).slice(0, 6)}`;
         made.set(id, {
-          threat: { id, stride, severity, title: short(item.title, 80), description: statement({ ...item, source: actor?.name, asset: asset?.name, stride }), files: file ? [file] : [],
-            actors: actor ? [actor.id] : [], assets: asset ? [asset.id] : [], likelihood: Math.max(1, rank - 1), impact: rank, preconditions: item.prerequisites ? [short(item.prerequisites)] : [], mitigation: short(item.fix, 300) },
+          threat: { id, stride, severity, title: short(item.title, 80), description: statement({ ...item, source: actor?.name, asset: asset?.name, stride }), files: flow?.file ? [flow.file] : (process?.files ?? []).slice(0, 5),
+            ...(flow && { flow: flowLine(flow) }), actors: actor ? [actor.id] : [], assets: asset ? [asset.id] : [], likelihood: Math.max(1, rank - 1), impact: rank, preconditions: item.prerequisites ? [short(item.prerequisites)] : [], mitigation: short(item.fix, 300) },
           actor, asset,
         });
       }
@@ -68,9 +82,9 @@ export async function designThreats({ ask, files, current, apply, knowledge, bri
     data = { ...data, threats: data.threats.filter((t) => !t.id.startsWith('D-') || made.has(t.id) || acted.has(t.id)) };
   }
   for (const [id, { threat, actor, asset }] of made) {
-    data = { ...data, threats: [...data.threats.filter((t) => t.id !== id), threat], actors: include(data.actors, actor), assets: include(data.assets, asset), reviewed: { ...data.reviewed, [id]: 'Written from the design and the knowledge graph.' } };
+    data = { ...data, threats: [...data.threats.filter((t) => t.id !== id), threat], actors: include(data.actors, actor), assets: include(data.assets, asset), reviewed: { ...data.reviewed, [id]: 'Written from the data flow diagram.' } };
   }
   apply(data);
-  onEvent({ type: 'step', text: `Threats from the graphs and design: ${made.size}.` });
+  onEvent({ type: 'step', text: `Threats from the data flow diagram: ${made.size}.${refused ? ` ${refused} dropped for not fitting the threat grammar.` : ''}` });
   return made.size;
 }

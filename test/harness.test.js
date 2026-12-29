@@ -1,3 +1,4 @@
+import { closed } from '../src/model/model.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -7,7 +8,7 @@ import Anthropic from '@anthropic-ai/sdk';
 import { openRepo, inGit } from '../src/project/repo.js';
 import { load, save } from '../src/project/store.js';
 import { clean } from '../src/ui/text.js';
-import { render, update, initialState, click, frame, selectedText } from '../src/ui/view.js';
+import { redraw, render, update, initialState, click, frame, selectedText } from '../src/ui/view.js';
 import { createMouse } from '../src/ui/mouse.js';
 import { redact } from '../src/shared/redact.js';
 import http from 'node:http';
@@ -24,7 +25,9 @@ import { demoCode } from '../src/ui/code-review.js';
 import { hashOf } from '../src/shared/hash.js';
 import { reviewFile } from '../src/model/ai.js';
 import { buildGraph, mermaid } from '../src/analysis/graph.js';
-import { statement } from '../src/scan/statement.js';
+import { dfdMermaid } from '../src/scan/dfd.js';
+import { corroborate } from '../src/scan/validate.js';
+import { statement, problems } from '../src/scan/statement.js';
 import { textOf, mark } from '../src/ui/selection.js';
 import { copyText, encodeFor } from '../src/ui/clipboard.js';
 import { openMemory } from '../src/scan/memory.js';
@@ -86,14 +89,12 @@ test('every screen line has the terminal width', () => {
 });
 
 test('keys select, decide and undo', () => {
-  let state = update(initialState(demo), '2');
-  state = update(state, 'a'); // T1's finding
-  assert.equal(state.data.findings[0].decision, 'accepted');
-  assert.equal(demo.findings[0].decision, null);
-  state = update(update(state, 'down'), 'f');
-  assert.equal(state.data.findings[1].decision, 'false_positive');
-  state = update(update(state, 'down'), 'a'); // the unreviewed threat has nothing to decide
-  assert.equal(state.data.findings.filter((f) => f.decision).length, 2);
+  let state = update(update(initialState(demo), '2'), '['); // the remediations section
+  state = update(state, 'a'); // the first finding
+  assert.deepEqual(state.data.findings.map((f) => f.decision).filter(Boolean), ['accepted']);
+  assert.ok(demo.findings.every((f) => !f.decision));
+  state = update(state, 'u');
+  assert.ok(state.data.findings.every((f) => !f.decision));
 });
 
 test('mouse clicks open tabs and pick findings', () => {
@@ -161,7 +162,7 @@ test('model, review and reload work end to end without a network', async () => {
   assert.match(JSON.stringify(requests[1].messages.at(-1)), /SELECT/); // the tool really ran
   const { data, persist } = openScreenData(root);
   assert.equal(data.findings[0].code.lines[1], '    db.execute(f"SELECT {q}")');
-  persist(update(update(initialState(data), '2'), 'a').data);
+  persist(update(update(initialState(data), '3'), 'a').data);
   assert.equal(load(root, 'findings.json').findings[0].decision, 'accepted');
 });
 
@@ -370,8 +371,9 @@ test('reports leave out false positives, and artifacts never overwrite or follow
 test('six sections are linked, and links lead there and back', () => {
   let state = update(initialState(demo), '2');
   assert.deepEqual([0, 1, 2, 3, 4, 5].map((n) => items(state.data, n).length), [4, 3, 2, 3, 3, 3]);
-  assert.deepEqual(links(state.data, state.tm).map((l) => l.type), ['entry', 'exit', 'actor', 'asset', 'code', 'fix']);
-  assert.match(render(state, 130, 40).join('\n'), /FINDINGS \(1\)[\s\S]*No ownership check/);
+  assert.deepEqual(links(state.data, state.tm).map((l) => l.type), ['entry', 'exit', 'actor', 'asset', 'code']);
+  assert.match(render(state, 130, 40).join('\n'), /CODE REVIEW[\s\S]*1 finding in this/);
+  assert.ok(!render(state, 130, 40).join('\n').includes('No ownership check'));
   assert.ok(!render(state, 130, 40).join('\n').includes('db.get('));
   state = update(update(update(state, 'tab'), 'tab'), 'return'); // follow the first link, the actor
   assert.equal(state.tm.section, 1); // the first link is an entry point
@@ -437,18 +439,16 @@ test('a threat whose file cannot be read still opens without crashing', () => {
   assert.match(render(update(state, 'o'), 120, 30).join('\n'), /gone/);
 });
 
-test('file review findings are listed under their threat, and none are lost', () => {
+test('a threat counts the code findings in its files but does not list them', () => {
   const finding = (title) => ({ title, severity: 'low', startLine: 1, endLine: 1, why: 'w', flow: [], evidence: 'e', fix: 'x', decision: null });
   const data = { ...demo, codeResults: { 'api/invoices.py': { findings: [finding('Verbose error')] }, 'lib/other.py': { findings: [finding('Weak hash')] } } };
   let state = update(initialState(data), '2');
-  assert.match(render(state, 140, 45).join('\n'), /FINDINGS \(2\)[\s\S]*Verbose error[\s\S]*file review/);
-  state = update(update(update(state, 'tab'), 'down'), 'a'); // the second finding of T1
-  assert.equal(state.data.codeResults['api/invoices.py'].findings[0].decision, 'accepted');
+  const out = render(state, 140, 45).join('\n');
+  assert.match(out, /2 findings in this/);
+  assert.ok(!out.includes('Verbose error') && !out.includes('Weak hash'));
+  assert.equal(items(state.data, 0).length, demo.threats.length);
+  state = update(update(state, 'tab'), 'a'); // decisions are made on the code review tab
   assert.equal(state.data.findings[0].decision, null);
-  assert.equal(items(state.data, 0).at(-1), '_unmapped');
-  state = { ...state, tm: { ...newModel(), pos: [4, 0, 0, 0, 0, 0] } };
-  assert.match(render(state, 140, 40).join('\n'), /Findings with no threat[\s\S]*Weak hash/);
-  assert.match(update(state, 'e').tm.note, /typed in/);
   assert.equal(items(state.data, 5).length, 5);
 });
 
@@ -481,8 +481,11 @@ test('the pipeline goes design, graph, assets, actors, then threats that use the
     if (p.assets) return { assets: [{ name: 'The host', sensitivity: 'high', location: 'server' }] };
     if (p.actors) return { actors: [{ name: 'Web user', goal: 'run code', access: 'the site', skill: 'Low' }] };
     if (p.functions) return { functions: [{ name: 'run', input: 'a command', checks: 'none', danger: 'runs it' }], data_flows: ['web > run'], missing_controls: ['validation'] };
+    if (p.verdict) return { verdict: 'confirmed', reason: 'input reaches it' };
+    if (p.external_entities) return { external_entities: ['Web visitor'], data_stores: ['Shell'] };
     if (!p.items) return { reason: 'r', true_claim: true };
     const f = p.items.items.properties;
+    if (f.element) return { items: f.id.enum.map((id) => ({ id, element: 'Web visitor' })) };
     // The code review reads the code; the threats do not.
     if (f.line) return { items: [{ line: f.line.enum[0], title: 'Bad', why: 'w', fix: 'f', severity: 'high' }] };
     assert.ok(!prompt.includes('eval(x)'), 'threats are written without the code');
@@ -492,8 +495,8 @@ test('the pipeline goes design, graph, assets, actors, then threats that use the
   const stages = [];
   const run = () => runPipeline({ ask, files: Object.keys(files), readLines: (f) => files[f], current: () => data, apply: (next) => { data = next; }, onStep: (s) => !s.done && stages.at(-1) !== s.stage && stages.push(s.stage), onEvent: (e) => seen.push(e) });
   await run();
-  assert.ok([3, 4, 5, 6, 7, 8].every((n) => stages.includes(n)));
-  assert.equal(data.codeResults['b.js'].findings[0].by, 'model');
+  assert.ok([3, 4, 5, 6, 7, 8, 9, 10].every((n) => stages.includes(n)));
+  assert.deepEqual([data.codeResults['b.js'].findings[0].by, data.codeResults['b.js'].findings[0].verdict], ['model', 'confirmed']);
   assert.equal(data.hld.lld['a.js'].functions[0].name, 'run');
   assert.equal(data.hld.overview, 'A command runner.');
   assert.match(data.hld.graph, /-->/);
@@ -501,6 +504,9 @@ test('the pipeline goes design, graph, assets, actors, then threats that use the
   assert.deepEqual(data.exits, []);
   assert.deepEqual([data.actors.map((a) => a.name), data.assets.map((a) => a.name)], [['Web user'], ['The host']]);
   assert.ok(data.threats.length && data.threats.every((t) => t.id.startsWith('D-') && t.actors[0] === 'MA1' && t.assets[0] === 'MD1' && t.mitigation === 'limit it'));
+  assert.deepEqual([data.dfd.externals, data.dfd.processes.map((x) => x.name), data.dfd.flows[0].crosses], [['Web visitor'], ['a.js', 'b.js'], true]);
+  assert.match(dfdMermaid(data.dfd), /E1\["Web visitor"\][\s\S]*==>\|"F1 x"\| P1/);
+  assert.ok(data.threats.every((t) => /^A web user with web access can flood it, which leads to an outage, resulting in reduced availability of host\.$/.test(t.description)));
   stages.length = 0;
   await run();
   assert.deepEqual(stages, []); // nothing changed, so nothing is asked again
@@ -613,29 +619,27 @@ test('CodeQL alerts become findings and threats that the model explains but cann
   assert.equal(alerts.length, 1);
   assert.deepEqual([alerts[0].severity, alerts[0].message, alerts[0].flow.length], ['critical', 'This command depends on a user value.', 2]);
 
-  const actors = [{ id: 'MA1', name: 'Web user', goal: 'g', access: 'a', skill: 'Low' }];
-  const assets = [{ id: 'MD1', name: 'Host', sensitivity: 's', location: 'l' }];
   let data = { threats: [], actors: [], assets: [], findings: [], reviewed: {}, codeResults: {} };
-  data = applyAlerts(data, { alerts, languages: ['python'] }, readLines, actors, assets);
-  assert.deepEqual([data.findings.length, data.threats.length, data.threats[0].stride], [1, 1, 'Elevation of privilege']);
+  data = applyAlerts({ ...data, threats: [{ id: 'Q-old' }] }, { alerts, languages: ['python'] }, readLines);
+  assert.deepEqual([data.findings.length, data.threats.length], [1, 0]);
   const fn = (id, file, label, line) => ({ id, label, source_file: file, source_location: `L${line}` });
   const knowledge = readGraph({ nodes: [fn('a', 'web.py', 'handler()', 1), fn('b', 'app.py', 'run()', 2)], links: [{ source: 'f', target: 'a', relation: 'contains' }, { source: 'g', target: 'b', relation: 'contains' }, { source: 'a', target: 'b', relation: 'calls' }] }, ['web.py', 'app.py']);
   const reach = (f) => reachedThrough(knowledge, f.file, f.startLine);
   const ask = async (prompt) => {
     assert.match(prompt, /Reached through: handler\(\) in web\.py > run\(\) in app\.py/);
-    return { reason: 'looks safe', exploitable: false, prerequisites: 'with web access', action: 'send c', impact: 'commands running', goal: 'integrity', fix: 'do not use a shell', actor: 'Web user', asset: 'Host' };
+    return { reason: 'looks safe', exploitable: false, fix: 'do not use a shell' };
   };
-  const options = { ask, current: () => data, apply: (next) => { data = next; }, actors, assets, context: () => '', reach };
+  const options = { ask, current: () => data, apply: (next) => { data = next; }, context: () => '', reach };
   assert.equal(await triage(options), 1);
   assert.match(data.findings[0].note, /doubts/);
   assert.match(data.findings[0].reach, /handler/);
-  assert.match(data.threats[0].description, /^A web user with web access can send c, which leads to commands running/);
+  assert.equal(data.findings[0].fix, 'do not use a shell');
   assert.equal(await triage(options), 0);
   // A decision is kept when the alert goes away; an untouched alert is dropped.
-  assert.equal(applyAlerts(data, { alerts: [], languages: ['python'] }, readLines, actors, assets).findings.length, 0);
-  assert.equal(applyAlerts(data, { alerts: [], languages: [] }, readLines, actors, assets).findings.length, 1);
+  assert.equal(applyAlerts(data, { alerts: [], languages: ['python'] }, readLines).findings.length, 0);
+  assert.equal(applyAlerts(data, { alerts: [], languages: [] }, readLines).findings.length, 1);
   data.findings[0].decision = 'accepted';
-  assert.equal(applyAlerts(data, { alerts: [], languages: ['python'] }, readLines, actors, assets).findings.length, 1);
+  assert.equal(applyAlerts(data, { alerts: [], languages: ['python'] }, readLines).findings.length, 1);
 });
 
 test('threat descriptions follow the AWS grammar, and CodeQL can be turned off', () => {
@@ -704,4 +708,35 @@ test('project documents are loaded first, and a file is judged with the code it 
   const fn = (id, file) => ({ id, label: `${id}()`, source_file: file, source_location: 'L1' });
   const knowledge = readGraph({ nodes: [fn('a', 'src/a.py'), fn('b', 'b.py')], links: [{ source: 'f', target: 'a', relation: 'contains' }, { source: 'g', target: 'b', relation: 'contains' }, { source: 'a', target: 'b', relation: 'calls' }] }, Object.keys(sources));
   assert.match(relatedCode('src/a.py', knowledge, (f) => sources[f]), /b\(\) in b\.py\ndef b\(\):/);
+});
+
+test('a schema sent to a hosted model closes every object', () => {
+  const out = closed({ type: 'object', properties: { items: { type: 'array', items: { type: 'object', properties: { a: { type: 'string' } } } } } });
+  assert.equal(out.additionalProperties, false);
+  assert.equal(out.properties.items.items.additionalProperties, false);
+});
+
+test('the bottom bar shows context length and tokens used', () => {
+  const state = { ...initialState(demo), usage: { context: 3200, window: 8192, tokens: 1250000 } };
+  assert.match(render(state, 130, 30).join('\n'), /ctx 3\.2k\/8\.2k · 1\.3M tokens +◈ untitled/);
+});
+
+test('threat parts that break the grammar are refused', () => {
+  const good = { prerequisites: "with access to another user's token", action: 'spoof another user', impact: "viewing the user's bank account information" };
+  assert.deepEqual(problems(good), []);
+  assert.equal(problems({ ...good, action: 'provides a crafted path' }).length, 1);
+  assert.equal(problems({ ...good, impact: 'code running, which leads to loss' }).length, 1);
+  assert.equal(problems({ ...good, prerequisites: '' }).length, 1);
+  assert.match(statement({ source: 'internal threat actor', ...good, asset: 'User banking data' }), /^An internal threat actor with .*, negatively impacting user banking data\.$/);
+});
+
+test('the AI review and CodeQL are compared only after each has reported', () => {
+  const data = corroborate({ findings: [{ by: 'codeql', file: 'a.py', startLine: 10 }], codeResults: { 'a.py': { findings: [{ by: 'model', startLine: 11, verdict: 'unproven' }, { by: 'model', startLine: 40, verdict: 'unproven' }] } } });
+  assert.deepEqual([data.findings[0].also, ...data.codeResults['a.py'].findings.map((f) => [f.also, f.verdict])], ['the AI review', ['CodeQL', 'confirmed'], ['', 'unproven']]);
+});
+
+test('nothing is cleared after a full line, so the right border stays', () => {
+  const out = redraw(['ab│', 'cd│'], 2);
+  assert.ok(!/│\x1b\[[0-9]*[KJ]/.test(out));
+  assert.ok(redraw(['small'], 3).includes('\x1b[J'));
 });

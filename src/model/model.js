@@ -1,5 +1,5 @@
 // The model behind the app. With no URL in SETTINGS it is the local one, served by Ollama.
-// With a URL it is that LiteLLM proxy (or anything else speaking the OpenAI chat format).
+// With a URL it is that LiteLLM proxy, AWS Bedrock, or anything else speaking the OpenAI chat format.
 import { fileContext, projectContext } from '../scan/context.js';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
@@ -9,13 +9,15 @@ import { redact } from '../shared/redact.js';
 export const MODEL = 'qwen2.5-coder:7b';
 const KEEP = '10m'; // loading takes seconds, so do not do it for every question
 const OLLAMA = 'http://127.0.0.1:11434';
+const LOCAL_CONTEXT = 8192;
 
 // Only a key typed on SETTINGS is ever sent; nothing is taken from the environment.
 function target(prefs = {}) {
   if (!prefs.apiUrl) return { proxy: false, base: OLLAMA, model: MODEL };
   return { proxy: true, base: prefs.apiUrl.replace(/\/+$/, '').replace(/\/v1$/, ''), key: prefs.apiKey, model: prefs.customModel || prefs.model };
 }
-export const labelOf = (prefs) => (target(prefs).proxy ? `${target(prefs).model} via proxy` : 'qwen2.5-coder 7B (local)');
+const viaOf = (base) => (/^https:\/\/bedrock-(runtime|mantle)\./.test(base) ? 'AWS Bedrock' : 'proxy');
+export const labelOf = (prefs) => (target(prefs).proxy ? `${target(prefs).model} via ${viaOf(target(prefs).base)}` : 'qwen2.5-coder 7B (local)');
 export const agentsOf = (prefs) => (Number.isInteger(prefs.agents) ? prefs.agents : target(prefs).proxy ? 4 : 1);
 // Changes when a different model would be answering.
 export const idOf = (prefs) => (target(prefs).proxy ? `${target(prefs).base}|${target(prefs).model}` : MODEL);
@@ -81,6 +83,17 @@ async function* linesOf(body) {
   if (buffer) yield buffer;
 }
 
+// Bedrock refuses a schema that leaves objects open.
+export function closed(schema) {
+  if (schema.type === 'array') return { ...schema, items: closed(schema.items) };
+  if (schema.type !== 'object') return schema;
+  return { ...schema, additionalProperties: false, properties: Object.fromEntries(Object.entries(schema.properties).map(([k, s]) => [k, closed(s)])) };
+}
+
+// What has been sent to the model since the app started. `context` is the size of the last exchange:
+// its prompt and reply. Answers reused from memory cost nothing and are not counted.
+export const usage = { context: 0, window: 0, tokens: 0 };
+
 const noSchema = new Set(); // proxies and models that refused a response format
 
 // Streams one reply. Returns the whole text and the tokens used.
@@ -89,10 +102,17 @@ export async function generate(messages, { prefs, signal, onText = () => {}, lim
   let text = '';
   let tokens = 0;
   const add = (piece) => { if (piece) { text += piece; onText(piece); } };
+  const count = () => {
+    if (!tokens) return;
+    Object.assign(usage, { context: tokens, window: to.proxy ? 0 : LOCAL_CONTEXT, tokens: usage.tokens + tokens });
+  };
+  if (to.proxy && !to.key && viaOf(to.base) === 'AWS Bedrock') {
+    throw Object.assign(new Error('No Bedrock API key is saved. In SETTINGS choose Proxy key, paste the key, and press Enter.'), { status: 401 });
+  }
 
   if (!to.proxy) {
     await ensureLocal(to);
-    const res = await call(to, '/api/chat', { signal, body: { model: to.model, keep_alive: KEEP, messages, stream: true, format, options: { temperature, num_ctx: 8192, num_predict: limit, repeat_penalty: format ? 1.1 : 1.15 } } });
+    const res = await call(to, '/api/chat', { signal, body: { model: to.model, keep_alive: KEEP, messages, stream: true, format, options: { temperature, num_ctx: LOCAL_CONTEXT, num_predict: limit, repeat_penalty: format ? 1.1 : 1.15 } } });
     for await (const line of linesOf(res.body)) {
       if (!line) continue;
       const part = JSON.parse(line);
@@ -100,13 +120,14 @@ export async function generate(messages, { prefs, signal, onText = () => {}, lim
       add(part.message?.content);
       if (part.done) tokens = (part.prompt_eval_count ?? 0) + (part.eval_count ?? 0);
     }
+    count();
     return { text: text.trim(), tokens };
   }
 
   const send = (schema) => call(to, '/v1/chat/completions', {
     signal,
     // Room to spare: some models spend part of this on thinking.
-    body: { model: to.model, messages, stream: true, temperature, max_tokens: limit * 4, ...(schema && { response_format: { type: 'json_schema', json_schema: { name: 'answer', schema } } }) },
+    body: { model: to.model, messages, stream: true, temperature, max_tokens: limit * 4, stream_options: { include_usage: true }, ...(schema && { response_format: { type: 'json_schema', json_schema: { name: 'answer', schema: closed(schema) } } }) },
   });
   let res;
   try {
@@ -125,6 +146,7 @@ export async function generate(messages, { prefs, signal, onText = () => {}, lim
     add(part.choices?.[0]?.delta?.content);
     tokens = part.usage?.total_tokens ?? tokens;
   }
+  count();
   return { text: text.trim(), tokens };
 }
 

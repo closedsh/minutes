@@ -1,5 +1,6 @@
+import { usage } from '../model/model.js';
 import readline from 'node:readline';
-import { initialState, update, render, click, selectedFinding, editKey, selectedText, CHAT, CODE, THREATS, GRAPHS } from './view.js';
+import { initialState, update, render, redraw, click, selectedFinding, editKey, selectedText, CHAT, CODE, THREATS, GRAPHS } from './view.js';
 import { formKey, threatFor } from './threat-model.js';
 import { mergeReview } from '../scan/merge.js';
 import { remediationPlan } from './artifacts.js';
@@ -34,7 +35,7 @@ export function runTui(data, { onChange = () => {}, onCodeChange = () => {}, onM
   let stopGraph = () => {};
   let stopDatabase = () => {};
   // Synchronized update, redrawn from home, so there is no flicker.
-  const draw = () => stdout.write(`\x1b[?2026h\x1b[H${render(state, stdout.columns, stdout.rows, { color: state.settings.color && !process.env.NO_COLOR }).join('\x1b[K\r\n')}\x1b[K\x1b[J\x1b[?2026l`);
+  const draw = () => stdout.write(redraw(render({ ...state, usage }, stdout.columns, stdout.rows, { color: state.settings.color && !process.env.NO_COLOR }), stdout.rows));
 
   return new Promise((resolve, reject) => {
     let restored = false;
@@ -146,7 +147,7 @@ export function runTui(data, { onChange = () => {}, onCodeChange = () => {}, onM
             else log(`${e.kept ? '✓ kept' : '✗ dropped'} line ${e.line}: ${e.title}`, 'result');
           },
         });
-        log(stats.files ? `Scan finished. CodeQL alerts: ${stats.alerts}. Model review: ${stats.review.kept} of ${stats.review.proposed} passed its second check. Threats: ${stats.threats}.${stats.left ? ` ${stats.left} file(s) wait for the next scan.` : ''}` : 'No source files to scan.');
+        log(stats.files ? `Scan finished. CodeQL alerts: ${stats.alerts}. AI review: ${stats.review.proposed} raised; validation confirmed ${stats.review.confirmed}, left ${stats.review.unproven} unproven, rejected ${stats.review.rejected}. Threats: ${stats.threats}.${stats.left ? ` ${stats.left} file(s) wait for the next scan.` : ''}` : 'No source files to scan.');
         if (!stats.analysed.length) log('CodeQL did not run, so the review is the model’s alone. Turn it on in SETTINGS and check it is installed.', 'error');
         if (scanner.memory) {
           const { reused, asked } = scanner.memory.counts;
@@ -312,7 +313,7 @@ export function runTui(data, { onChange = () => {}, onCodeChange = () => {}, onM
         if (report?.select) {
           state = { ...state, selection: report.select };
           if (report.done) {
-            const text = selectedText(state, report.select, stdout.columns, stdout.rows);
+            const text = selectedText({ ...state, usage }, report.select, stdout.columns, stdout.rows);
             if (text) {
               copyText(text, (s) => stdout.write(s));
               state = { ...state, flash: `Copied ${[...text].length} characters to the clipboard` };

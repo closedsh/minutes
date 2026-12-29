@@ -3,7 +3,7 @@ import { wrap } from './text.js';
 import { mermaid } from '../analysis/graph.js';
 import { INSTALL } from '../analysis/knowledge.js';
 
-export const newGraphs = () => ({ file: 0, column: 0, scroll: 0, depth: 2, graph: null, note: '', imports: false });
+export const newGraphs = () => ({ file: 0, column: 0, scroll: 0, depth: 2, graph: null, note: '', view: 0 });
 
 // Built on first use and kept, because it reads every source file.
 function load(data, graphs) {
@@ -25,7 +25,7 @@ export function graphKey(data, graphs, key) {
   if (key === 'left') return { ...graphs, column: (graphs.column + 2) % 3 };
   if (delta && graphs.column === 0) return selectNode(graphs, graphs.file + delta);
   if (delta) return { ...graphs, scroll: Math.max(0, graphs.scroll + delta) };
-  if (key === 'v') return { ...graphs, imports: !graphs.imports, scroll: 0, note: '' };
+  if (key === 'v') return { ...graphs, view: (graphs.view + 1) % viewsOf(data).length, scroll: 0, note: '' };
   if (key === 'd') return { ...graphs, depth: (graphs.depth % 3) + 1, scroll: 0 };
   if (key === 'r') return { ...newGraphs(), depth: graphs.depth, note: 'Rebuilt.' };
   if (key === 'e' || key === 'w') {
@@ -39,6 +39,25 @@ export function graphKey(data, graphs, key) {
     }
   }
   return graphs;
+}
+
+const viewsOf = (data) => [data.knowledge && 'calls', 'imports', data.dfd && 'flows'].filter(Boolean);
+
+// The data flow diagram as text, the chosen file's process marked.
+function diagram(dfd, file, width) {
+  const para = (s, style, indent) => wrap(s, Math.max(10, width - indent.length)).map((t) => [[indent, ''], [t, style]]);
+  const out = [];
+  for (const p of dfd.processes) {
+    const mine = p.files.includes(file);
+    out.push(...para(`(${p.id}) ${p.name}`, mine ? 'bar' : 'bold', ' '));
+    for (const f of dfd.flows) {
+      if (f.to === p.name) out.push(...para(`${f.crosses ? '⇐' : '←'} ${f.from} · ${f.data}  ${f.id}`, f.crosses ? 'amber' : 'dim', '   '));
+      if (f.from === p.name) out.push(...para(`${f.crosses ? '⇒' : '→'} ${f.to} · ${f.data}  ${f.id}`, f.crosses ? 'amber' : 'teal', '   '));
+    }
+    out.push([]);
+  }
+  out.push([[' ⇐ ⇒ cross a trust boundary', 'dim']]);
+  return out;
 }
 
 // Draws one side of the tree. A file already drawn is not expanded again, so cycles end.
@@ -86,8 +105,11 @@ export function graphColumns(data, graphs, widths, height) {
   const { graph, files } = graphs;
   const file = files[graphs.file];
   const { knowledge } = data;
-  const calls = knowledge && !graphs.imports;
-  const titles = ['FILES', calls ? 'KNOWLEDGE  v imports' : `IMPORTS  depth ${graphs.depth}${knowledge ? '  v calls' : ''}`, 'DETAILS'];
+  const views = viewsOf(data);
+  const view = views[graphs.view % views.length];
+  const next = views[(graphs.view + 1) % views.length];
+  const calls = view === 'calls';
+  const titles = ['FILES', `${{ calls: 'KNOWLEDGE', imports: `IMPORTS  depth ${graphs.depth}`, flows: 'DATA FLOW' }[view]}${next === view ? '' : `  v ${{ calls: 'calls', imports: 'imports', flows: 'data flow' }[next]}`}`, 'DETAILS'];
   if (!file) return { titles, blocks: [[[['No source files.', 'dim']]], [[['Graphs read JavaScript, TypeScript and Python.', 'dim']]], []] };
 
   const flagged = data.flaggedFiles?.() ?? new Map();
@@ -106,7 +128,7 @@ export function graphColumns(data, graphs, widths, height) {
 
   const label = ` ${file} `;
   const bar = '─'.repeat(Math.min(label.length, widths[1] - 6));
-  const middle = calls ? symbols(knowledge, file) : [
+  const middle = view === 'flows' ? diagram(data.dfd, file, widths[1] - 2) : calls ? symbols(knowledge, file) : [
     [['IMPORTED BY', 'brand']], ...tree(graph, file, 'importedBy', graphs.depth, style), [['      ▼', 'dim']],
     [[`  ╭${bar}╮`, 'brand']], [['  │', 'brand'], [label, flagged.get(file) ?? 'bold'], ['│', 'brand']], [[`  ╰${bar}╯`, 'brand']],
     [['      ▼', 'dim']], [['IMPORTS', 'brand']], ...tree(graph, file, 'imports', graphs.depth, style),
