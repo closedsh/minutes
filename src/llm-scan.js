@@ -146,7 +146,7 @@ const flagged = (data, file, lines) => [...data.findings.filter((f) => f.file ==
 
 // Works through the files, reporting after each one. `current` and `apply` let you keep
 // deciding on findings while it runs. Unchanged files are skipped unless `force` is set.
-export async function llmScan({ ask, files, readLines, current, apply, onStep = () => {}, onEvent = () => {}, force = false, signal, model = '', context = () => '', actors = ACTORS, assets = ASSETS, agents = 1, rounds = 1 }) {
+export async function llmScan({ ask, files, readLines, current, apply, onStep = () => {}, onEvent = () => {}, force = false, signal, model = '', context = () => '', actors = ACTORS, assets = ASSETS, agents = 1, rounds = 1, passes = ['threat', 'review'] }) {
   // A different model reads every file again.
   const stamp = (lines) => `${model}:${hashOf(lines)}`;
   const todo = files.filter((f) => SOURCE.test(f)).flatMap((file) => {
@@ -164,7 +164,8 @@ export async function llmScan({ ask, files, readLines, current, apply, onStep = 
 
     // Lines CodeQL already reported are not raised a second time.
     const reported = current().findings.filter((f) => f.by === 'codeql' && f.file === file).map((f) => lineAt(lines, f.startLine));
-    const threats = await run('threat', reported);
+    // The pipeline writes threats from the design instead, and asks only for the review here.
+    const threats = passes.includes('threat') ? await run('threat', reported) : { found: [], failed: false };
     let data = clear(current(), file, lines);
     for (const { claim, reason } of threats.found) {
       const before = data.findings.length;

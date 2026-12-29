@@ -3,12 +3,14 @@
 import { buildGraph, mermaid, isSource } from './graph.js';
 import { callsOf } from './knowledge.js';
 import { applyAlerts, triage } from './alerts.js';
+import { designThreats, verifyThreats } from './threats.js';
+import { openSandbox } from './sandbox.js';
 import { redact } from './redact.js';
 import { pool } from './pool.js';
 import { hashOf } from './code-review.js';
 import { llmScan, shape, object, oneOf, text, ACTORS, ASSETS } from './llm-scan.js';
 
-export const STEPS = ['code graphs', 'CodeQL', 'design (HLD)', 'assets', 'threat actors', 'detailed design (LLD)', 'threats', 'code review'];
+export const STEPS = ['code graphs', 'CodeQL', 'design (HLD)', 'assets', 'threat actors', 'detailed design (LLD)', 'threats', 'testing threats', 'code review'];
 const MAX_LLD = 20;
 const MAX_FILES = 30;
 const list = (items, max = 8) => ({ type: 'array', maxItems: max, items });
@@ -27,7 +29,7 @@ async function request(ask, prompt, schema, example) {
   }
 }
 
-async function design({ ask, files, readLines, onStep, onEvent, signal, agents, graph, wiring, knowledge, alerts }) {
+async function design({ ask, files, readLines, onStep, onEvent, signal, agents, graph, wiring, knowledge }) {
   const step = (n, doing, extra = {}) => { signal?.throwIfAborted(); onStep({ stage: n, pass: STEPS[n - 1], doing, n: 0, total: 0, file: '', round: 0, ...extra }); };
 
   // 1. What each file does, then how they fit together.
@@ -60,7 +62,7 @@ async function design({ ask, files, readLines, onStep, onEvent, signal, agents, 
   step(3, 'writing the high level design');
   const summary = notes.map((n) => `- ${n.file}: ${n.purpose} Input: ${n.inputs}. Data: ${n.data}.`).join('\n').slice(0, 14_000);
   const names = notes.map((n) => n.file);
-  const hld = await request(ask, `These are the files of one project:\n${summary}\n${wiring ? `\nCalls between files: ${wiring}\n` : ''}${alerts.length ? `\nA static analyser reports: ${reports(alerts.slice(0, 15))}\n` : ''}\nAs a security architect, write its high level design for a threat model: what it is for, its components, every way outside input gets in, where data is kept, what it calls, and each trust boundary as "less trusted > more trusted". Use only what is shown here.`,
+  const hld = await request(ask, `These are the files of one project:\n${summary}\n${wiring ? `\nCalls between files: ${wiring}\n` : ''}\nAs a security architect, write its high level design for a threat model: what it is for, its components, every way outside input gets in, where data is kept, what it calls, and each trust boundary as "less trusted > more trusted". Use only what is shown here.`,
     object({ overview: text, components: list(object({ name: text, role: text, files: list(oneOf(names), 10) })), entry_points: list(text), data_stores: list(text), external_services: list(text), trust_boundaries: list(text, 6) }),
     { overview: '<two or three sentences>', components: [{ name: '<name>', role: '<what it does>', files: ['<file>'] }], entry_points: ['<how input gets in>'], data_stores: ['<where data is kept>'], external_services: ['<what it calls>'], trust_boundaries: ['<untrusted> > <trusted>'] });
   onEvent({ type: 'step', text: `Design: ${short(hld.overview, 300)}` });
@@ -69,7 +71,7 @@ async function design({ ask, files, readLines, onStep, onEvent, signal, agents, 
 
   const about = [`Overview: ${short(hld.overview, 600)}`, `Entry points: ${(hld.entry_points ?? []).map((e) => short(e, 80)).join('; ')}`,
     `Data stores: ${(hld.data_stores ?? []).map((e) => short(e, 80)).join('; ')}`, `Links between files: ${links.slice(0, 40).join(', ') || 'none'}`,
-    wiring && `Calls between files: ${wiring}`, alerts.length && `CodeQL reports: ${reports(alerts.slice(0, 15))}`].filter(Boolean).join('\n');
+    wiring && `Calls between files: ${wiring}`].filter(Boolean).join('\n');
 
   // 3. What is worth taking.
   step(4, 'listing what is worth protecting');
@@ -89,7 +91,6 @@ async function design({ ask, files, readLines, onStep, onEvent, signal, agents, 
   const facts = (n) => [
     n.entries.length && `Outside input comes in at: ${n.entries.map((e) => `line ${e.line} (${e.name})`).join(', ')}`,
     n.exits.length && `Data leaves at: ${n.exits.map((e) => `line ${e.line} (${e.name})`).join(', ')}`,
-    alerts.some((a) => a.file === n.file) && `CodeQL reports: ${reports(alerts.filter((a) => a.file === n.file))}`,
   ].filter(Boolean).join('\n');
   const deep = notes.filter((n) => facts(n) || callsOf(knowledge, n.file)).sort((a, b) => Boolean(facts(b)) - Boolean(facts(a))).slice(0, MAX_LLD);
   const detail = {};
@@ -161,7 +162,7 @@ function dropPatternResults(data) {
   return { ...data, findings, threats, actors: data.actors.filter(keep), assets: data.assets.filter(keep) };
 }
 
-export async function runPipeline({ ask, files, readLines, current, apply, onStep = () => {}, onEvent = () => {}, force = false, signal, model = '', agents = 1, rounds = 1, knowledge: build, codeql }) {
+export async function runPipeline({ ask, files, readLines, current, apply, onStep = () => {}, onEvent = () => {}, force = false, signal, model = '', agents = 1, rounds = 1, knowledge: build, codeql, sandbox = openSandbox }) {
   const cleaned = dropPatternResults(current());
   if (cleaned !== current()) apply(cleaned);
 
@@ -169,7 +170,7 @@ export async function runPipeline({ ask, files, readLines, current, apply, onSte
   const flagged = new Set(current().findings.map((f) => f.file));
   const source = files.filter(isSource).sort((a, b) => flagged.has(b) - flagged.has(a));
   const picked = source.slice(0, MAX_FILES);
-  const stamp = `${model}:v4:${hashOf([...picked].sort().map((file) => { try { return `${file} ${hashOf(readLines(file))}`; } catch { return file; } }))}`;
+  const stamp = `${model}:v5:${hashOf([...picked].sort().map((file) => { try { return `${file} ${hashOf(readLines(file))}`; } catch { return file; } }))}`;
 
   const redesign = picked.length && (force || current().hld?.stamp !== stamp);
   const step = (stage, doing) => { signal?.throwIfAborted(); onStep({ stage, pass: STEPS[stage - 1], doing, n: 0, total: 0, file: '', round: 0 }); };
@@ -203,7 +204,7 @@ export async function runPipeline({ ask, files, readLines, current, apply, onSte
       analysed = await codeql(files, readLines, { signal });
       for (const problem of analysed.failed ?? []) onEvent({ type: 'step', text: problem });
       if (analysed.languages.length) {
-        apply(applyAlerts(current(), analysed, readLines, current().actors, current().assets));
+        apply(applyAlerts(current(), analysed, readLines));
         onEvent({ type: 'step', text: `CodeQL (${analysed.languages.join(', ')}): ${analysed.alerts.length} alert(s).` });
       }
       if (analysed.missing?.length) onEvent({ type: 'step', text: `CodeQL is not installed for ${analysed.missing.join(' and ')}.` });
@@ -216,7 +217,7 @@ export async function runPipeline({ ask, files, readLines, current, apply, onSte
   const calls = picked.map((f) => callsOf(knowledge, f, 4)).filter(Boolean).join('. ').slice(0, 2500);
 
   if (redesign) {
-    const made = await design({ ask, files: picked, readLines, onStep, onEvent, signal, agents, graph, wiring: calls, knowledge, alerts: analysed.alerts });
+    const made = await design({ ask, files: picked, readLines, onStep, onEvent, signal, agents, graph, wiring: calls, knowledge });
     made.hld.stamp = stamp;
     apply(install(current(), made));
   }
@@ -241,11 +242,18 @@ export async function runPipeline({ ask, files, readLines, current, apply, onSte
   const own = (items, prefix, fallback) => { const found = items.filter((x) => x.id.startsWith(prefix)); return found.length ? found : fallback; };
   const actors = own(mine.actors, 'MA', ACTORS);
   const assets = own(mine.assets, 'MD', ASSETS);
-  // 7. The threat model of each CodeQL alert, then the model's own pass, then the code review.
-  const checked = await triage({ ask, current, apply, actors, assets, context, agents, signal, onStep, onEvent });
+  // 7. Threats, from the design alone. Kept until the design or the code changes.
+  const shared = { current, apply, agents, signal, onEvent, knowledge };
+  const staged = (stage) => (s) => onStep(s.done ? s : { ...s, stage });
+  if (redesign || !current().threats.some((t) => t.id.startsWith('D-'))) await designThreats({ ...shared, ask, files: picked, actors, assets, onStep: staged(7) });
+  // 8. Each threat is tested until it has a verdict, then those agents stop.
+  const tested = await verifyThreats({ ...shared, open: sandbox, files, readLines, onStep: staged(8) });
+  if (tested.confirmed + tested.blocked + tested.unproven) onEvent({ type: 'step', text: `Threat tests finished, agents stopped: ${tested.confirmed} confirmed, ${tested.blocked} blocked, ${tested.unproven} could not be proven.` });
+  // 9. Code review: the model's view of each CodeQL alert, then its own pass.
+  const checked = await triage({ ask, current, apply, context, agents, signal, onStep: staged(9), onEvent });
   const stats = await llmScan({
-    ask, files: source, readLines, current, apply, force, signal, context, agents, rounds, model: `${model}+design4`,
-    actors, assets, onStep: (s) => onStep(s.done ? s : { ...s, stage: s.pass === 'review' ? 8 : 7 }), onEvent,
+    ask, files: source, readLines, current, apply, force, signal, context, agents, rounds, model: `${model}+design5`,
+    actors, assets, passes: ['review'], onStep: staged(9), onEvent,
   });
-  return { ...stats, codeql: { alerts: analysed.alerts.length, checked } };
+  return { ...stats, tested, codeql: { alerts: analysed.alerts.length, checked } };
 }

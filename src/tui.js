@@ -142,11 +142,12 @@ export function runTui(data, { onChange = () => {}, onCodeChange = () => {}, onM
           onEvent: (e) => {
             if (e.type === 'step') log(e.text, 'tool');
             else if (e.type === 'raised') log(`${e.file} · ${e.pass} round ${e.round}: ${e.count} to check`, 'tool');
+            else if (e.type === 'tested') log(`${e.status === 'confirmed' ? '✗ threat confirmed' : e.status === 'blocked' ? '✓ threat blocked' : '? threat unproven'} after ${e.tries} test(s): ${e.title}`, 'result');
             else log(`${e.kept ? '✓ kept' : '✗ dropped'} line ${e.line}: ${e.title}`, 'result');
           },
         });
         if (stats.codeql.alerts) log(`CodeQL alerts: ${stats.codeql.alerts}, shown on SECURE CODE REVIEW and THREAT MODEL.`);
-        log(stats.files ? `Model loop finished after ${stats.rounds} round(s) on ${stats.files} file(s). Threats: ${stats.threat.kept} of ${stats.threat.proposed} passed the second check. Code review: ${stats.review.kept} of ${stats.review.proposed}.${stats.failed ? ` ${stats.failed} answer(s) were unreadable.` : ''}${stats.left ? ` ${stats.left} file(s) wait for the next scan.` : ''}` : 'No file changed since the model last read it.');
+        log(stats.files ? `Model loop finished after ${stats.rounds} round(s) on ${stats.files} file(s). Threats: ${stats.tested.confirmed} confirmed by test, ${stats.tested.blocked} blocked, ${stats.tested.unproven} unproven. Code review: ${stats.review.kept} of ${stats.review.proposed}.${stats.failed ? ` ${stats.failed} answer(s) were unreadable.` : ''}${stats.left ? ` ${stats.left} file(s) wait for the next scan.` : ''}` : 'No file changed since the model last read it.');
         writeReports(state.data);
         log('A small local model misses bugs and invents others. No findings does not mean the code is safe.');
       } catch (err) {

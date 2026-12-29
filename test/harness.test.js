@@ -25,6 +25,8 @@ import { demoCode, hashOf } from '../src/code-review.js';
 import { reviewFile } from '../src/ai.js';
 import { buildGraph, mermaid } from '../src/graph.js';
 import { statement } from '../src/statement.js';
+import { openSandbox } from '../src/sandbox.js';
+import { testThreat } from '../src/threats.js';
 import { buildCodeql, codeqlSummary, readSarif } from '../src/codeql.js';
 import { applyAlerts, triage } from '../src/alerts.js';
 import { buildKnowledge, readGraph, callsOf, findGraphify } from '../src/knowledge.js';
@@ -489,25 +491,28 @@ test('the pipeline goes design, graph, assets, actors, then threats that use the
     if (p.functions) return { functions: [{ name: 'run', input: 'a command', checks: 'none', danger: 'runs it' }], data_flows: ['web > run'], missing_controls: ['validation'] };
     if (!p.items) return { reason: 'r', true_claim: true };
     const f = p.items.items.properties;
+    if (f.kind) {
+      assert.ok(!prompt.includes('eval(x)'), 'threats are written without the code');
+      return { items: [{ title: 'Run a command', entry: f.entry.enum[0], kind: 'code', stride: 'Tampering', severity: 'high', actor: 'Web user', asset: 'The host', prerequisites: 'with web access', action: 'send code', impact: 'code running', goal: 'integrity', fix: 'f' }] };
+    }
     assert.match(prompt, /^Project: A command runner\./);
     if (f.actor) assert.deepEqual([f.actor.enum, f.asset.enum], [['Web user'], ['The host']]);
     return { items: [{ line: f.line.enum[0], title: 'Bad', attack: 'a', why: 'w', fix: 'f', stride: 'Tampering', severity: 'high', actor: 'Web user', asset: 'The host' }] };
   };
   const stages = [];
-  const run = () => runPipeline({ ask, files: Object.keys(files), readLines: (f) => files[f], current: () => data, apply: (next) => { data = next; }, onStep: (s) => !s.done && stages.at(-1) !== s.stage && stages.push(s.stage), onEvent: (e) => seen.push(e) });
+  const run = () => runPipeline({ ask, sandbox: () => null, files: Object.keys(files), readLines: (f) => files[f], current: () => data, apply: (next) => { data = next; }, onStep: (s) => !s.done && stages.at(-1) !== s.stage && stages.push(s.stage), onEvent: (e) => seen.push(e) });
   await run();
-  assert.deepEqual(stages, [1, 3, 4, 5, 6, 7, 8, 7, 8].slice(0, stages.length));
-  assert.ok([3, 4, 5, 6, 7, 8].every((n) => stages.includes(n)));
+  assert.ok([3, 4, 5, 6, 7, 8, 9].every((n) => stages.includes(n)));
   assert.equal(data.hld.lld['a.js'].functions[0].name, 'run');
   assert.equal(data.hld.overview, 'A command runner.');
   assert.match(data.hld.graph, /-->/);
   assert.deepEqual(data.entries.map((e) => [e.id, e.file, e.name]), [['EN1', 'a.js', 'Way in'], ['EN2', 'b.js', 'Way in']]);
   assert.deepEqual(data.exits, []);
   assert.deepEqual([data.actors.map((a) => a.name), data.assets.map((a) => a.name)], [['Web user'], ['The host']]);
-  assert.ok(data.threats.every((t) => t.actors[0] === 'MA1' && t.assets[0] === 'MD1'));
+  assert.ok(data.threats.length && data.threats.every((t) => t.id.startsWith('D-') && t.actors[0] === 'MA1' && t.assets[0] === 'MD1' && t.test.status === 'unproven'));
   stages.length = 0;
   await run();
-  assert.deepEqual(stages, []); // nothing changed, so nothing is asked again
+  assert.deepEqual(stages, [8]); // nothing changed, so nothing is asked again; threats are only tested again
 });
 
 test('with a URL the model is that proxy, the key goes only there, and answers are forced into shape', async () => {
@@ -648,7 +653,7 @@ test('CodeQL databases are built from a copy, reused until code changes, and ski
   fs.rmSync(root, { recursive: true });
 });
 
-test('CodeQL alerts become findings and threats that the model explains but cannot hide', async () => {
+test('CodeQL alerts become findings that the model explains but cannot hide', async () => {
   const sources = { 'app.py': ['import os', 'def run(request):', '    os.system(request.args["c"])'] };
   const readLines = (f) => sources[f];
   const at = (uri, line) => ({ physicalLocation: { artifactLocation: { uri }, region: { startLine: line } } });
@@ -659,22 +664,19 @@ test('CodeQL alerts become findings and threats that the model explains but cann
   assert.equal(alerts.length, 1);
   assert.deepEqual([alerts[0].severity, alerts[0].message, alerts[0].flow.length], ['critical', 'This command depends on a user value.', 2]);
 
-  const actors = [{ id: 'MA1', name: 'Web user', goal: 'g', access: 'a', skill: 'Low' }];
-  const assets = [{ id: 'MD1', name: 'Host', sensitivity: 's', location: 'l' }];
   let data = { threats: [], actors: [], assets: [], findings: [], reviewed: {}, codeResults: {} };
-  data = applyAlerts(data, { alerts, languages: ['python'] }, readLines, actors, assets);
-  assert.equal(data.threats[0].stride, 'Elevation of privilege');
-  const ask = async () => ({ reason: 'looks safe', exploitable: false, attack: 'send c', fix: 'do not use a shell', actor: 'Web user', asset: 'Host' });
-  const options = { ask, current: () => data, apply: (next) => { data = next; }, actors, assets, context: () => '' };
+  data = applyAlerts(data, { alerts, languages: ['python'] }, readLines);
+  assert.deepEqual([data.findings.length, data.threats.length], [1, 0]);
+  const ask = async () => ({ reason: 'looks safe', exploitable: false, fix: 'do not use a shell' });
+  const options = { ask, current: () => data, apply: (next) => { data = next; }, context: () => '' };
   assert.equal(await triage(options), 1);
-  assert.equal(data.findings.length, 1);
   assert.match(data.findings[0].note, /doubts/);
   assert.equal(await triage(options), 0);
   // A decision is kept when the alert goes away; an untouched alert is dropped.
-  assert.equal(applyAlerts(data, { alerts: [], languages: ['python'] }, readLines, actors, assets).findings.length, 0);
-  assert.equal(applyAlerts(data, { alerts: [], languages: [] }, readLines, actors, assets).findings.length, 1);
+  assert.equal(applyAlerts(data, { alerts: [], languages: ['python'] }, readLines).findings.length, 0);
+  assert.equal(applyAlerts(data, { alerts: [], languages: [] }, readLines).findings.length, 1);
   data.findings[0].decision = 'accepted';
-  assert.equal(applyAlerts(data, { alerts: [], languages: ['python'] }, readLines, actors, assets).findings.length, 1);
+  assert.equal(applyAlerts(data, { alerts: [], languages: ['python'] }, readLines).findings.length, 1);
 });
 
 test('threat descriptions follow the AWS grammar, and CodeQL can be turned off', () => {
@@ -683,4 +685,50 @@ test('threat descriptions follow the AWS grammar, and CodeQL can be turned off',
   assert.match(statement({ source: 'Web user', stride: 'Denial of service' }), /^A web user with access to the application can .+, which leads to .+, resulting in reduced availability of .+\.$/);
   assert.equal(DEFAULTS.codeql, true);
   assert.ok(SETTINGS.some((s) => s.key === 'codeql' && s.values.includes(false)));
+});
+
+const PLANTED = {
+  'db.py': ['import sqlite3', '', 'def bad(name):', '    sqlite3.connect("a").cursor().execute("SELECT * FROM u WHERE n = \'" + name + "\'")', '',
+    'def good(name):', '    sqlite3.connect("a").cursor().execute("SELECT * FROM u WHERE n = ?", (name,))'],
+  'app.py': ['import os, shlex, subprocess', 'from flask import Flask, request', 'from db import bad, good', 'app = Flask(__name__)', '',
+    '@app.route("/u")', 'def u():', '    return str(bad(request.args.get("name")))', '',
+    '@app.route("/s")', 'def s():', '    return str(good(request.args["name"]))', '',
+    '@app.route("/p")', 'def p():', '    os.system("ping " + request.args.get("host"))', '',
+    '@app.route("/q")', 'def q():', '    os.system("ping " + shlex.quote(request.args.get("host")))', '',
+    '@app.route("/f")', 'def f():', '    return open(os.path.join("/srv/files", request.args["n"])).read()', '',
+    '@app.route("/g")', 'def g():', '    return open(os.path.join("/srv/files", os.path.basename(request.args["n"]))).read()'],
+  'web.js': ['const express = require("express");', 'const app = express();',
+    'app.get("/hello", (req, res) => {', '  res.send("<h1>" + req.query.who + "</h1>");', '});',
+    'app.get("/safe", (req, res) => {', '  res.send("<h1>" + String(req.query.who).replace(/</g, "&lt;") + "</h1>");', '});'],
+};
+
+test('a test proves a threat only when the payload arrives unchanged', async (t) => {
+  const sandbox = openSandbox(Object.keys(PLANTED), (f) => PLANTED[f]);
+  if (!sandbox) return t.skip('bubblewrap is not installed');
+  t.after(() => sandbox.close());
+  const lineOf = (file, part) => PLANTED[file].findIndex((l) => l.includes(part)) + 1;
+  const tried = async (kind, file, part) => {
+    const entry = { file, line: lineOf(file, part), name: 'way' };
+    return (await testThreat({ sandbox, entries: [], knowledge: null, threat: { title: 't', files: [file], test: { kind, entry } } })).status;
+  };
+  assert.equal(await tried('sql', 'app.py', 'str(bad('), 'confirmed');
+  assert.equal(await tried('sql', 'app.py', 'str(good('), 'blocked');
+  assert.equal(await tried('command', 'app.py', 'os.system("ping " + request'), 'confirmed');
+  assert.equal(await tried('command', 'app.py', 'shlex.quote'), 'blocked');
+  assert.equal(await tried('path', 'app.py', 'request.args["n"])).read'), 'confirmed');
+  assert.equal(await tried('path', 'app.py', 'os.path.basename'), 'blocked');
+  assert.equal(await tried('xss', 'web.js', '"<h1>" + req.query.who'), 'confirmed');
+  assert.notEqual(await tried('xss', 'web.js', '.replace('), 'confirmed');
+  assert.equal(await tried('other', 'app.py', 'str(bad('), 'unproven');
+});
+
+test('the sandbox has no network and no home folder, and nothing is run without it', async (t) => {
+  assert.equal(openSandbox([], () => [], { bwrap: null }), null);
+  const source = ['import os, socket', 'def look(x):', '    try:', '        socket.create_connection(("1.1.1.1", 80), 1)', '        net = "network"', '    except OSError:', '        net = "none"',
+    '    seen = os.path.exists(' + JSON.stringify(os.homedir()) + ')', '    os.system(x + net + str(seen))'];
+  const sandbox = openSandbox(['p.py'], () => source);
+  if (!sandbox) return t.skip('bubblewrap is not installed');
+  const result = await sandbox.probe({ file: 'p.py', line: 3, kind: 'command', mark: 'zqmark', payload: 'x;zqmark' });
+  sandbox.close();
+  assert.equal(result.value, 'x;zqmarknoneFalse');
 });
