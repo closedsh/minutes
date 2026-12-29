@@ -69,6 +69,21 @@ export function openRepo(dir) {
     return lines;
   }
 
+  // Lines in a text file of any sensible size, including ones too large to review. Null if binary or huge.
+  function countLines(rel) {
+    let text;
+    try {
+      const abs = resolveInside(rel);
+      const stat = fs.statSync(abs);
+      if (!stat.isFile() || stat.size > 20_000_000) return null;
+      text = fs.readFileSync(abs);
+    } catch { return null; }
+    if (text.includes(0)) return null;
+    let lines = 0;
+    for (let at = text.indexOf(10); at >= 0; at = text.indexOf(10, at + 1)) lines++;
+    return lines + (text.length && text.at(-1) !== 10 ? 1 : 0); // a last line without a newline
+  }
+
   // Plain substring search: a model-written regular expression could hang the process.
   function search(needle, limit = 100) {
     const hits = [];
@@ -83,5 +98,5 @@ export function openRepo(dir) {
     return hits;
   }
 
-  return { root, name: path.basename(root), list, readLines, search };
+  return { root, name: path.basename(root), list, readLines, countLines, search };
 }

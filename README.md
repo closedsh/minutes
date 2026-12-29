@@ -97,7 +97,8 @@ Press `v` to change between calls, imports and data flow.
 
 ## Chat
 
-Ask questions about the code. Chat can read files. It cannot change them or run them.
+Ask questions about the code, for example *Which 5 files have the most lines?*
+Chat can count lines, list, search and read files, and look up the scan results. It cannot change files or run them.
 
 ![Chat](assets/02-chat.png)
 

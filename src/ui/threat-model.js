@@ -343,11 +343,12 @@ function detail(data, ref, w) {
     }
     const found = findingsIn(data, ref.id);
     const open = found.filter((f) => !f.decision).length;
-    out.push([], [['LIKELIHOOD ', 'dim'], [meter(item.likelihood), 'amber'], ['   IMPACT ', 'dim'], [meter(item.impact), 'critical']]);
     if (item.preconditions?.length) head('PRECONDITIONS');
     for (const p of item.preconditions ?? []) para(`· ${p}`);
     head('CODE REVIEW');
     para(found.length ? `${found.length} finding${found.length === 1 ? '' : 's'} in this threat's files, ${open} open. Press o to see ${found.length === 1 ? 'it' : 'them'} in SECURE CODE REVIEW.` : 'No code findings in the files this threat names.', found.length ? '' : 'dim');
+    // The ratings close the section.
+    out.push([], [['LIKELIHOOD ', 'dim'], [meter(item.likelihood), 'amber'], ['   IMPACT ', 'dim'], [meter(item.impact), 'critical']]);
   } else if (POINTS[ref.type]) {
     para(item.name, 'bold');
     para(`${item.file}:${item.line}`, 'blue');

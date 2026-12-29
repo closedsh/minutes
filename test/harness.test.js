@@ -12,6 +12,8 @@ import { overviewColumns, summary, zoneOf } from '../src/ui/overview.js';
 import { markdown } from '../src/ui/markdown.js';
 import { listModels, listAddress } from '../src/model/model.js';
 import { pickerKey, openList, matches, fuzzy } from '../src/ui/model-picker.js';
+import { createModelChat, withoutMarkers } from '../src/model/model.js';
+import { runTool } from '../src/model/tools.js';
 import { inView } from '../src/ui/text.js';
 import { dividerAt, dragDivider, sizeKey, columnsOf, redraw, render, update, initialState, click, frame, selectedText } from '../src/ui/view.js';
 import { createMouse } from '../src/ui/mouse.js';
@@ -955,4 +957,59 @@ test('the model list is searched loosely, best match first', () => {
   assert.equal(fuzzy('ab', 'ba'), null); // the order of the letters counts
   const lines = frame({ ...update(initialState(demo), '7'), picker: { ids, filter: 'ds32', at: 1 } }, 120, 30).flat();
   assert.ok(lines.some(([t, style]) => style === 'tealBold' && t === 'd'));
+});
+
+test('chat tools count, search and read, and never leave the project', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tools-'));
+  fs.mkdirSync(path.join(root, 'src'));
+  fs.writeFileSync(path.join(root, 'src/big.py'), 'x = 1\n'.repeat(50_000)); // too large to review, still counted
+  fs.writeFileSync(path.join(root, 'src/small.js'), 'a\nPASSWORD = "hunter2secret"');
+  fs.writeFileSync(path.join(root, 'logo.bin'), Buffer.from([0, 1, 2]));
+  const context = { repo: openRepo(root), data: { findings: [], threats: [] } };
+  const counted = runTool('count_lines', { top: 5 }, context);
+  assert.match(counted, /^50002 lines in 2 text file\(s\); 1 binary/);
+  assert.match(counted, /\n50000\tsrc\/big\.py\n2\tsrc\/small\.js$/);
+  assert.match(runTool('count_lines', { by: 'language' }, context), /50000\tPython\n2\tJavaScript/);
+  assert.equal(runTool('list_files', { match: '*.js' }, context), '1 file(s)\nsrc/small.js');
+  assert.match(runTool('search', { text: 'password' }, context), /src\/small\.js:2: PASSWORD = "\[hidden\]"/);
+  assert.equal(runTool('search', { text: 'hunter2' }, context), 'no matches');
+  assert.throws(() => runTool('read_file', { path: '../../etc/passwd' }, context), /outside|no such/);
+  assert.throws(() => runTool('run_command', {}, context), /no tool/);
+  fs.rmSync(root, { recursive: true });
+});
+
+test('chat uses its tools and answers from what they return', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'loop-'));
+  fs.writeFileSync(path.join(root, 'a.py'), '1\n2\n3\n');
+  const sent = [];
+  const server = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => (body += c));
+    req.on('end', () => {
+      sent.push(JSON.parse(body));
+      // First a call, arriving in two pieces; then the answer.
+      const parts = sent.length === 1
+        ? [{ tool_calls: [{ index: 0, id: 'c1', function: { name: 'count_lines', arguments: '{"to' } }] }, { tool_calls: [{ index: 0, function: { arguments: 'p":5}' } }] }]
+        : [{ content: 'a.py has 3 lines.' }];
+      res.end(`${parts.map((delta) => `data: ${JSON.stringify({ choices: [{ delta }] })}\n\n`).join('')}data: [DONE]\n\n`);
+    });
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const chat = createModelChat({ repo: openRepo(root), getData: () => ({ findings: [], threats: [], files: ['a.py'] }) });
+  const events = [];
+  await chat.send('which files are largest?', (e) => events.push(e), undefined, { apiUrl: `http://127.0.0.1:${server.address().port}`, customModel: 'm', steps: 5 });
+  server.close();
+  assert.ok(sent[0].tools.some((t) => t.function.name === 'count_lines'));
+  const result = sent[1].messages.at(-1);
+  assert.equal(result.tool_call_id, 'c1');
+  assert.match(result.content, /3\ta\.py/);
+  assert.deepEqual(events.filter((e) => e.type !== 'usage').map((e) => e.type), ['tool', 'result', 'text']);
+  assert.equal(chat.history.at(-1).content, 'a.py has 3 lines.');
+  fs.rmSync(root, { recursive: true });
+});
+
+test('tool markers leaked into a reply are not shown', () => {
+  const run = (pieces) => { let out = ''; const say = withoutMarkers((t) => (out += t)); pieces.forEach(say); say.end(); return out; };
+  assert.equal(run(['I will check.\n\n<', '｜DSML｜function_calls', '>more']), 'I will check.\n\n');
+  assert.equal(run(['a <', 'b> and x <']), 'a <b> and x <');
 });

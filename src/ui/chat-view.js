@@ -132,7 +132,7 @@ export function chatLines(chat, w, h, { model, tick = 0, local, progress }) {
     [[`╭${'─'.repeat(inner - 2)}╮`, style]],
     [['│', style], ...fit([[' ❯ ', 'brand'], [shown, ''], [' ', 'cursor'], [chat.input ? '' : ' ask about the code, or /help', 'dim']], inner - 2), ['│', style]],
     [[`╰${'─'.repeat(inner - 2)}╯`, style]],
-    [[` ${model}`, 'purple'], [`  ·  ${local ? 'sees scan findings and files you name' : 'read-only tools'}`, 'dim'], [chat.tokens ? `  ·  ${chat.tokens.toLocaleString('en-US')} tokens` : '', 'dim']],
+    [[` ${model}`, 'purple'], [`  ·  ${'reads your files; cannot run or change them'}`, 'dim'], [chat.tokens ? `  ·  ${chat.tokens.toLocaleString('en-US')} tokens` : '', 'dim']],
   ];
   const room = Math.max(0, h - box.length);
   const lines = transcript(chat, inner);
