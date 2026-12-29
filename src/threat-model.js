@@ -347,7 +347,7 @@ function detail(data, ref, w, chosen) {
       if (on) {
         para(f.why, '', '  ');
         para(`Evidence: ${f.evidence}`, 'dim', '  ');
-        if (f.note) para(`Why the model kept it (may be wrong): ${f.note}`, 'purple', '  ');
+        if (f.note) para(f.by === 'codeql' ? f.note : `Why the model kept it (may be wrong): ${f.note}`, 'purple', '  ');
         para(`Fix: ${f.fix}`, 'green', '  ');
       }
       out.push([]);

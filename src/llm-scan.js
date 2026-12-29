@@ -5,6 +5,7 @@ import { redact } from './redact.js';
 import { pool } from './pool.js';
 import { hashOf } from './code-review.js';
 import { STRIDE } from './schema.js';
+import { statement, GOALS, PARTS } from './statement.js';
 
 const SOURCE = /\.([mc]?[jt]s|[jt]sx|py)$/i;
 const CHUNK = 50;
@@ -26,11 +27,11 @@ const lineAt = (lines, n) => shown(lines[n - 1] ?? '').trim();
 
 const PASSES = {
   threat: {
-    question: (file, code) => `You are doing threat modelling on the file ${file}.\n\n${code}\n\nWhich lines could an attacker abuse? Name the attack on each.`,
-    fields: (actors, assets) => ({ title: text, attack: text, fix: text, stride: oneOf(STRIDE), severity: oneOf(SEVERITY), actor: oneOf(actors.map((a) => a.name)), asset: oneOf(assets.map((a) => a.name)) }),
+    question: (file, code) => `You are threat modelling the file ${file} with STRIDE. Use the facts above: follow outside input from the entry points, through the calls, to the lines that act on it, and across the trust boundaries.\n\n${code}\n\nWhich lines could one of the threat actors abuse? For each, ${PARTS}`,
+    fields: (actors, assets) => ({ title: text, prerequisites: text, action: text, impact: text, goal: oneOf(GOALS), fix: text, stride: oneOf(STRIDE), severity: oneOf(SEVERITY), actor: oneOf(actors.map((a) => a.name)), asset: oneOf(assets.map((a) => a.name)) }),
   },
   review: {
-    question: (file, code) => `You are doing a secure code review of the file ${file}.\n\n${code}\n\nWhich lines have a security bug? Say what is wrong and how to fix it.`,
+    question: (file, code) => `You are doing a secure code review of the file ${file}. Check for injection into SQL, commands or code, path traversal, cross-site scripting, server side request forgery, unsafe deserialization, missing authorization, hard-coded secrets and weak cryptography. Use the facts above: a function that other files call gets their input, and a check the design says is missing matters.\n\n${code}\n\nWhich lines have a security bug? A line is a bug only if outside input can reach it or it exposes a secret. In "why" name where the data comes from and what it reaches. In "fix" give the exact change.`,
     fields: () => ({ title: text, why: text, fix: text, severity: oneOf(SEVERITY) }),
   },
 };
@@ -102,11 +103,12 @@ function add(data, file, lines, claim, reason, { actors, assets }) {
   const asset = assets.find((a) => a.name === claim.asset) ?? assets[0];
   const title = claim.title.trim().slice(0, 80);
   const rank = 4 - SEVERITY.indexOf(claim.severity);
-  const threat = { id, stride: claim.stride, severity: claim.severity, title, description: claim.attack, files: [file], actors: [actor.id], assets: [asset.id], likelihood: Math.max(1, rank - 1), impact: rank, preconditions: [] };
+  const description = statement({ ...claim, impact: claim.impact || title.toLowerCase(), source: actor.name, asset: asset.name });
+  const threat = { id, stride: claim.stride, severity: claim.severity, title, description, files: [file], actors: [actor.id], assets: [asset.id], likelihood: Math.max(1, rank - 1), impact: rank, preconditions: claim.prerequisites ? [claim.prerequisites] : [] };
   const from = Math.max(1, claim.at - 4);
   const finding = {
     threatId: id, by: 'model', title, severity: claim.severity, file, startLine: claim.at, endLine: claim.at,
-    why: claim.attack, flow: [], evidence: `Line ${claim.at}: ${claim.line}`, fix: claim.fix, note: reason,
+    why: description, flow: [], evidence: `Line ${claim.at}: ${claim.line}`, fix: claim.fix, note: reason,
     remediation: { title: claim.fix, before: claim.line, after: '', effort: '', test: '' },
     code: { start: from, lines: lines.slice(from - 1, claim.at + 4).map(redact) },
     decision: null, fixStatus: 'todo',
@@ -160,7 +162,9 @@ export async function llmScan({ ask, files, readLines, current, apply, onStep = 
     const known = { about: context(file), actors, assets };
     const run = (pass, skip) => exhaust({ ask, pass, file, lines, skip, stats, signal, onEvent, known, rounds: rounds === 'all' ? MAX_ROUNDS : rounds, onStep: (step) => onStep({ ...step, file, agent, n: finished, total: stats.files }) });
 
-    const threats = await run('threat', []);
+    // Lines CodeQL already reported are not raised a second time.
+    const reported = current().findings.filter((f) => f.by === 'codeql' && f.file === file).map((f) => lineAt(lines, f.startLine));
+    const threats = await run('threat', reported);
     let data = clear(current(), file, lines);
     for (const { claim, reason } of threats.found) {
       const before = data.findings.length;

@@ -4,14 +4,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import Anthropic from '@anthropic-ai/sdk';
-import { openRepo } from '../src/repo.js';
+import { openRepo, inGit } from '../src/repo.js';
 import { load, save } from '../src/store.js';
 import { clean } from '../src/text.js';
 import { render, update, initialState, click, frame } from '../src/view.js';
 import { createMouse } from '../src/mouse.js';
 import { redact } from '../src/redact.js';
 import http from 'node:http';
-import { SETTINGS } from '../src/settings.js';
+import { SETTINGS, DEFAULTS } from '../src/settings.js';
 import { ask as askModel, testConnection, agentsOf } from '../src/model.js';
 import { pool } from '../src/pool.js';
 import { llmScan } from '../src/llm-scan.js';
@@ -24,6 +24,10 @@ import { editKey } from '../src/view.js';
 import { demoCode, hashOf } from '../src/code-review.js';
 import { reviewFile } from '../src/ai.js';
 import { buildGraph, mermaid } from '../src/graph.js';
+import { statement } from '../src/statement.js';
+import { buildCodeql, codeqlSummary, readSarif } from '../src/codeql.js';
+import { applyAlerts, triage } from '../src/alerts.js';
+import { buildKnowledge, readGraph, callsOf, findGraphify } from '../src/knowledge.js';
 import { memoryArtifacts, artifactName, sarif, codeReport } from '../src/artifacts.js';
 import { artifactStore } from '../src/store.js';
 import { items, links, follow, formKey, newModel } from '../src/threat-model.js';
@@ -460,10 +464,10 @@ test('the model loop goes on until nothing is left, keeping only confirmed claim
 });
 
 test('scan progress shows the file, step and prompt on the chat tab', () => {
-  const progress = { n: 2, total: 4, file: 'api/run.js', stage: 5, pass: 'threats', round: 3, doing: 'checking "SQL injection"', limit: 4, agents: { 1: { stage: 5, pass: 'threats', round: 3, file: 'api/run.js', doing: 'checking "SQL injection"', since: Date.now() }, 2: { stage: 5, pass: 'threats', round: 1, file: 'api/users.py', doing: 'looking for more', since: Date.now() } }, prompts: 7, tokens: 42, since: Date.now(), started: Date.now() };
+  const progress = { steps: 8, n: 2, total: 4, file: 'api/run.js', stage: 7, pass: 'threats', round: 3, doing: 'checking "SQL injection"', limit: 4, agents: { 1: { stage: 7, pass: 'threats', round: 3, file: 'api/run.js', doing: 'checking "SQL injection"', since: Date.now() }, 2: { stage: 7, pass: 'threats', round: 1, file: 'api/users.py', doing: 'looking for more', since: Date.now() } }, prompts: 7, tokens: 42, since: Date.now(), started: Date.now() };
   const state = { ...initialState(demo), progress };
   const out = render(state, 100, 30);
-  assert.match(out.join('\n'), /step 5\/6 threats[\s\S]*2\/4 done[\s\S]*2 agents running of 4[\s\S]*#1 api\/run\.js threats · round 3 · checking "SQL injection"[\s\S]*#2 api\/users\.py[\s\S]*prompt 7 · 42 tokens/);
+  assert.match(out.join('\n'), /step 7\/8 threats[\s\S]*2\/4 done[\s\S]*2 agents running of 4[\s\S]*#1 api\/run\.js threats · round 3 · checking "SQL injection"[\s\S]*#2 api\/users\.py[\s\S]*prompt 7 · 42 tokens/);
   for (const line of out) assert.equal([...line].length, 100);
 });
 
@@ -482,6 +486,7 @@ test('the pipeline goes design, graph, assets, actors, then threats that use the
     if (p.overview) return { overview: 'A command runner.', components: [], entry_points: ['web'], data_stores: [], external_services: [], trust_boundaries: ['web > app'] };
     if (p.assets) return { assets: [{ name: 'The host', sensitivity: 'high', location: 'server' }] };
     if (p.actors) return { actors: [{ name: 'Web user', goal: 'run code', access: 'the site', skill: 'Low' }] };
+    if (p.functions) return { functions: [{ name: 'run', input: 'a command', checks: 'none', danger: 'runs it' }], data_flows: ['web > run'], missing_controls: ['validation'] };
     if (!p.items) return { reason: 'r', true_claim: true };
     const f = p.items.items.properties;
     assert.match(prompt, /^Project: A command runner\./);
@@ -491,8 +496,9 @@ test('the pipeline goes design, graph, assets, actors, then threats that use the
   const stages = [];
   const run = () => runPipeline({ ask, files: Object.keys(files), readLines: (f) => files[f], current: () => data, apply: (next) => { data = next; }, onStep: (s) => !s.done && stages.at(-1) !== s.stage && stages.push(s.stage), onEvent: (e) => seen.push(e) });
   await run();
-  assert.deepEqual(stages.slice(0, 5), [1, 2, 3, 4, 5]);
-  assert.ok(stages.includes(6) || stages.includes(5));
+  assert.deepEqual(stages, [1, 3, 4, 5, 6, 7, 8, 7, 8].slice(0, stages.length));
+  assert.ok([3, 4, 5, 6, 7, 8].every((n) => stages.includes(n)));
+  assert.equal(data.hld.lld['a.js'].functions[0].name, 'run');
   assert.equal(data.hld.overview, 'A command runner.');
   assert.match(data.hld.graph, /-->/);
   assert.deepEqual(data.entries.map((e) => [e.id, e.file, e.name]), [['EN1', 'a.js', 'Way in'], ['EN2', 'b.js', 'Way in']]);
@@ -585,4 +591,96 @@ test('the opening screen shows the clock until you start, and drops it when ther
   assert.match(render(state, 100, 30).join('\n'), /▄[\s\S]*minutes_[\s\S]*Type \/scan/);
   state.chat.log.push({ kind: 'user', text: 'hello' });
   assert.ok(!render(state, 100, 30).join('\n').includes('minutes_'));
+});
+
+test('the knowledge graph keeps known files only, shows calls and reaches the model', async () => {
+  const fn = (id, file, label) => ({ id, label, source_file: file, source_location: 'L3' });
+  const raw = {
+    nodes: [fn('a', 'api.js', 'handler()'), fn('b', 'db.js', 'query\u001b[31m()'), fn('x', '../outside.js', 'no()')],
+    links: [{ source: 'f', target: 'a', relation: 'contains' }, { source: 'g', target: 'b', relation: 'contains' }, { source: 'g', target: 'x', relation: 'contains' },
+      { source: 'a', target: 'b', relation: 'calls' }, { source: 'a', target: 'x', relation: 'calls' }],
+  };
+  const knowledge = readGraph(raw, ['api.js', 'db.js']);
+  assert.equal(knowledge.symbols.size, 2);
+  assert.equal(knowledge.calls, 1);
+  assert.ok(!knowledge.symbols.get('b').name.includes('\u001b'));
+  assert.match(callsOf(knowledge, 'db.js'), /is called by handler\(\) in api\.js/);
+
+  const data = { ...graphData(), knowledge: readGraph({ nodes: [fn('a', 'src/a.ts', 'handler()'), fn('b', 'src/b.ts', 'query()')], links: [{ source: 'f', target: 'a', relation: 'contains' }, { source: 'g', target: 'b', relation: 'contains' }, { source: 'a', target: 'b', relation: 'calls' }] }, ['src/a.ts', 'src/b.ts']) };
+  const out = render(update(initialState(data), '4'), 130, 30).join('\n');
+  assert.match(out, /KNOWLEDGE[\s\S]*MOST CALLED/);
+  assert.equal(await buildKnowledge(['a.js'], () => [], { bin: null }), null);
+});
+
+test('Graphify is run on a copy, without keys, and the copy is removed', async (t) => {
+  if (!findGraphify()) return t.skip('Graphify is not installed');
+  process.env.OPENAI_API_KEY ??= 'not-a-real-key';
+  const sources = { 'db.py': ['def query(q):', '    return q'], 'api.py': ['from db import query', '', 'def handler(q):', '    return query(q)'] };
+  const knowledge = await buildKnowledge(Object.keys(sources), (f) => sources[f]);
+  assert.equal(knowledge.calls, 1);
+  assert.match(callsOf(knowledge, 'db.py'), /called by handler\(\) in api\.py/);
+});
+
+test('a git project is found from any folder inside it, but not through the home folder', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'git-'));
+  fs.mkdirSync(path.join(root, 'a', 'b'), { recursive: true });
+  assert.equal(inGit(path.join(root, 'a', 'b'), '/nowhere'), false);
+  fs.mkdirSync(path.join(root, '.git'));
+  assert.equal(inGit(path.join(root, 'a', 'b'), '/nowhere'), true);
+  assert.equal(inGit(path.join(root, 'a'), root), false);
+  fs.rmSync(root, { recursive: true });
+});
+
+test('CodeQL databases are built from a copy, reused until code changes, and skipped without the CLI', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ql-'));
+  // Stands in for CodeQL: makes the database folder and notes the arguments.
+  const bin = path.join(root, 'codeql');
+  fs.writeFileSync(bin, '#!/bin/sh\nmkdir -p "$3" && echo "$@" > "$3/codeql-database.yml"\n', { mode: 0o755 });
+  const sources = { 'a.py': ['x = 1'], 'b.ts': ['let y = 2'] };
+  const options = { dir: path.join(root, 'db'), find: (language) => (language === 'python' ? bin : null) };
+  const run = () => buildCodeql(root, Object.keys(sources), (f) => sources[f], options);
+  assert.deepEqual(await run(), { dir: options.dir, built: ['python'], reused: [], missing: ['javascript'] });
+  assert.match(fs.readFileSync(path.join(options.dir, 'python', 'codeql-database.yml'), 'utf8'), /--language=python .*--build-mode=none/);
+  assert.deepEqual((await run()).reused, ['python']);
+  sources['a.py'] = ['x = 3'];
+  assert.deepEqual((await run()).built, ['python']);
+  assert.match(codeqlSummary(await run()), /up to date \(python\)/);
+  fs.rmSync(root, { recursive: true });
+});
+
+test('CodeQL alerts become findings and threats that the model explains but cannot hide', async () => {
+  const sources = { 'app.py': ['import os', 'def run(request):', '    os.system(request.args["c"])'] };
+  const readLines = (f) => sources[f];
+  const at = (uri, line) => ({ physicalLocation: { artifactLocation: { uri }, region: { startLine: line } } });
+  const sarif = { runs: [{ tool: { driver: {}, extensions: [{ rules: [{ id: 'py/command-line-injection', shortDescription: { text: 'Command line injection' }, properties: { 'security-severity': '9.8', tags: ['external/cwe/cwe-078'] } }] }] },
+    results: [{ ruleId: 'py/command-line-injection', message: { text: 'This command depends on a [user value](1).' }, locations: [at('app.py', 3)], codeFlows: [{ threadFlows: [{ locations: [{ location: at('app.py', 2) }, { location: at('app.py', 3) }] }] }] },
+      { ruleId: 'x', message: { text: 'elsewhere' }, locations: [at('../outside.py', 1)] }] }] };
+  const alerts = readSarif(sarif, ['app.py'], readLines);
+  assert.equal(alerts.length, 1);
+  assert.deepEqual([alerts[0].severity, alerts[0].message, alerts[0].flow.length], ['critical', 'This command depends on a user value.', 2]);
+
+  const actors = [{ id: 'MA1', name: 'Web user', goal: 'g', access: 'a', skill: 'Low' }];
+  const assets = [{ id: 'MD1', name: 'Host', sensitivity: 's', location: 'l' }];
+  let data = { threats: [], actors: [], assets: [], findings: [], reviewed: {}, codeResults: {} };
+  data = applyAlerts(data, { alerts, languages: ['python'] }, readLines, actors, assets);
+  assert.equal(data.threats[0].stride, 'Elevation of privilege');
+  const ask = async () => ({ reason: 'looks safe', exploitable: false, attack: 'send c', fix: 'do not use a shell', actor: 'Web user', asset: 'Host' });
+  const options = { ask, current: () => data, apply: (next) => { data = next; }, actors, assets, context: () => '' };
+  assert.equal(await triage(options), 1);
+  assert.equal(data.findings.length, 1);
+  assert.match(data.findings[0].note, /doubts/);
+  assert.equal(await triage(options), 0);
+  // A decision is kept when the alert goes away; an untouched alert is dropped.
+  assert.equal(applyAlerts(data, { alerts: [], languages: ['python'] }, readLines, actors, assets).findings.length, 0);
+  assert.equal(applyAlerts(data, { alerts: [], languages: [] }, readLines, actors, assets).findings.length, 1);
+  data.findings[0].decision = 'accepted';
+  assert.equal(applyAlerts(data, { alerts: [], languages: ['python'] }, readLines, actors, assets).findings.length, 1);
+});
+
+test('threat descriptions follow the AWS grammar, and CodeQL can be turned off', () => {
+  assert.equal(statement({ source: 'An Outside attacker', prerequisites: 'Network access to the API.', action: 'Can send a crafted name', impact: 'which leads to SQL being run', goal: 'confidentiality', asset: 'the User data' }),
+    'An outside attacker with network access to the API can send a crafted name, which leads to SQL being run, resulting in reduced confidentiality of user data.');
+  assert.match(statement({ source: 'Web user', stride: 'Denial of service' }), /^A web user with access to the application can .+, which leads to .+, resulting in reduced availability of .+\.$/);
+  assert.equal(DEFAULTS.codeql, true);
+  assert.ok(SETTINGS.some((s) => s.key === 'codeql' && s.values.includes(false)));
 });

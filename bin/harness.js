@@ -41,21 +41,26 @@ async function main() {
     const { loadSettings } = await import('../src/settings.js');
     const prefs = loadSettings();
     if (prefs.apiUrl) console.error(clean(`Sending code to the proxy at ${prefs.apiUrl}.`));
+    const { buildKnowledge } = await import('../src/knowledge.js');
+    const { analyzeCodeql } = await import('../src/codeql.js');
     let latest = { ...data, files: repo.list() };
     const save = () => { persistModel(latest); persist(latest); persistCode(latest); };
-    const stats = await runPipeline({ ask: (prompt, schema) => ask(prompt, schema, undefined, undefined, prefs), model: idOf(prefs), agents: agentsOf(prefs), rounds: prefs.rounds, files: repo.list(), readLines: repo.readLines, current: () => latest, apply: (next) => { latest = next; save(); }, onStep: (s) => s.done || console.error(clean(`  step ${s.stage}/6 ${s.pass} ${s.agent ? `[agent ${s.agent}] ${s.file} ` : ''}· ${s.doing}`)), onEvent: (e) => e.type === 'step' && console.error(clean(e.text)) });
+    const stats = await runPipeline({ ask: (prompt, schema) => ask(prompt, schema, undefined, undefined, prefs), model: idOf(prefs), agents: agentsOf(prefs), rounds: prefs.rounds, knowledge: buildKnowledge, codeql: prefs.codeql ? (files, readLines, options) => analyzeCodeql(repo.root, files, readLines, options) : undefined, files: repo.list(), readLines: repo.readLines, current: () => latest, apply: (next) => { latest = next; save(); }, onStep: (s) => s.done || console.error(clean(`  step ${s.stage}/8 ${s.pass} ${s.agent ? `[agent ${s.agent}] ${s.file} ` : ''}· ${s.doing}`)), onEvent: (e) => e.type === 'step' && console.error(clean(e.text)) });
     writeReports(latest);
-    console.log(`Model: ${stats.files} file(s), ${stats.rounds} round(s). Threats kept ${stats.threat.kept}/${stats.threat.proposed}, review findings kept ${stats.review.kept}/${stats.review.proposed}. Reports are in .harness/artifacts.`);
+    console.log(`Model: ${stats.files} file(s), ${stats.rounds} round(s). CodeQL alerts ${stats.codeql.alerts}. Threats kept ${stats.threat.kept}/${stats.threat.proposed}, review findings kept ${stats.review.kept}/${stats.review.proposed}. Reports are in .harness/artifacts.`);
     return;
   }
 
   const { createModelChat, ask, labelOf, idOf, agentsOf, testConnection } = await import('../src/model.js');
+  const { buildKnowledge } = await import('../src/knowledge.js');
+  const { inGit } = await import('../src/repo.js');
+  const { buildCodeql, analyzeCodeql } = await import('../src/codeql.js');
   let live = data;
   const chat = createModelChat({ repo, getData: () => live });
   return runTui(data, {
     onChange: persist, onCodeChange: persistCode, onModelChange: persistModel, chat, modelName: labelOf, testModel: testConnection, session: values.name ?? repo.name,
     onData: (next) => { live = next; },
-    scanner: { files: () => repo.list(), readLines: repo.readLines, ask, model: idOf, agents: agentsOf, blocked: tooBroad ? 'This is your whole home folder or disk. Start minutes inside a project to scan it.' : '' },
+    scanner: { files: () => repo.list(), readLines: repo.readLines, ask, model: idOf, agents: agentsOf, knowledge: buildKnowledge, git: inGit(repo.root), analyze: (files, readLines, options) => analyzeCodeql(repo.root, files, readLines, options), codeql: (files, readLines, options) => buildCodeql(repo.root, files, readLines, options), blocked: tooBroad ? 'This is your whole home folder or disk. Start minutes inside a project to scan it.' : '' },
   });
 }
 

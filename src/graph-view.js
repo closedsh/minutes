@@ -1,8 +1,9 @@
 // The GRAPHS tab. No terminal access here.
 import { wrap } from './text.js';
 import { mermaid } from './graph.js';
+import { INSTALL } from './knowledge.js';
 
-export const newGraphs = () => ({ file: 0, column: 0, scroll: 0, depth: 2, graph: null, note: '' });
+export const newGraphs = () => ({ file: 0, column: 0, scroll: 0, depth: 2, graph: null, note: '', imports: false });
 
 // Built on first use and kept, because it reads every source file.
 function load(data, graphs) {
@@ -24,6 +25,7 @@ export function graphKey(data, graphs, key) {
   if (key === 'left') return { ...graphs, column: (graphs.column + 2) % 3 };
   if (delta && graphs.column === 0) return selectNode(graphs, graphs.file + delta);
   if (delta) return { ...graphs, scroll: Math.max(0, graphs.scroll + delta) };
+  if (key === 'v') return { ...graphs, imports: !graphs.imports, scroll: 0, note: '' };
   if (key === 'd') return { ...graphs, depth: (graphs.depth % 3) + 1, scroll: 0 };
   if (key === 'r') return { ...newGraphs(), depth: graphs.depth, note: 'Rebuilt.' };
   if (key === 'e' || key === 'w') {
@@ -62,11 +64,30 @@ function tree(graph, start, side, depth, style) {
   return out.length ? out : [[['   none', 'dim']]];
 }
 
+// The functions and classes in one file, each with who calls it and what it calls.
+function symbols(knowledge, file) {
+  const out = [];
+  for (const symbol of knowledge.byFile.get(file) ?? []) {
+    out.push([[` ${symbol.name}`, 'bold'], [`  L${symbol.line}`, 'dim']]);
+    for (const [arrow, color, ids] of [['←', 'amber', symbol.calledBy], ['→', 'teal', symbol.calls]]) {
+      for (const id of ids) {
+        const other = knowledge.symbols.get(id);
+        const target = other.file === file ? undefined : { node: other.file };
+        out.push([[`   ${arrow} `, color, target], [other.name, color, target], [other.file === file ? '' : `  ${other.file}`, 'dim', target]]);
+      }
+    }
+    out.push([]);
+  }
+  return out.length ? out : [[[' No functions or classes found here.', 'dim']]];
+}
+
 export function graphColumns(data, graphs, widths, height) {
   load(data, graphs);
   const { graph, files } = graphs;
   const file = files[graphs.file];
-  const titles = ['FILES', `GRAPH  depth ${graphs.depth}`, 'DETAILS'];
+  const { knowledge } = data;
+  const calls = knowledge && !graphs.imports;
+  const titles = ['FILES', calls ? 'KNOWLEDGE  v imports' : `IMPORTS  depth ${graphs.depth}${knowledge ? '  v calls' : ''}`, 'DETAILS'];
   if (!file) return { titles, blocks: [[[['No source files.', 'dim']]], [[['Graphs read JavaScript, TypeScript and Python.', 'dim']]], []] };
 
   const flagged = data.flaggedFiles?.() ?? new Map();
@@ -85,7 +106,7 @@ export function graphColumns(data, graphs, widths, height) {
 
   const label = ` ${file} `;
   const bar = '─'.repeat(Math.min(label.length, widths[1] - 6));
-  const middle = [
+  const middle = calls ? symbols(knowledge, file) : [
     [['IMPORTED BY', 'brand']], ...tree(graph, file, 'importedBy', graphs.depth, style), [['      ▼', 'dim']],
     [[`  ╭${bar}╮`, 'brand']], [['  │', 'brand'], [label, flagged.get(file) ?? 'bold'], ['│', 'brand']], [[`  ╰${bar}╯`, 'brand']],
     [['      ▼', 'dim']], [['IMPORTS', 'brand']], ...tree(graph, file, 'imports', graphs.depth, style),
@@ -104,7 +125,12 @@ export function graphColumns(data, graphs, widths, height) {
     [[`CYCLES (${graph.cycles.length})`, graph.cycles.length ? 'high' : 'brand']],
     ...(graph.cycles.length ? graph.cycles.slice(0, 5).flatMap((c) => para(`↺ ${c.join(' ⇄ ')}`, c.includes(file) ? 'critical' : 'amber')) : para('none', 'green')),
     [], ...para(flagged.has(file) ? '▲ This file has an open finding.' : '▲ marks files with open findings.', flagged.get(file) ?? 'dim'),
-    [], ...para('Read from import statements, so dynamic loading is missed.', 'dim'),
+    [], ...(knowledge ? [
+      [['MOST CALLED', 'brand']],
+      ...[...knowledge.symbols.values()].filter((s) => s.calledBy.length).sort((a, b) => b.calledBy.length - a.calledBy.length).slice(0, 5)
+        .map((s) => [[`${String(s.calledBy.length).padStart(2)}  `, 'dim', { node: s.file }], [s.name, 'teal', { node: s.file }]]),
+      [], ...para(`Graphify: ${knowledge.symbols.size} symbols, ${knowledge.calls} calls. Calls are matched by name, so some can be wrong.`, 'dim'),
+    ] : para(data.knowledgeNote || `For a knowledge graph, install Graphify (${INSTALL}) and run /scan.`, 'dim')),
   ];
   return { titles, blocks: [left, middle.slice(graphs.scroll), right] };
 }

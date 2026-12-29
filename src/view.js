@@ -141,7 +141,7 @@ const KEYS = [['click', 'open a tab, or pick a threat, file or finding'], ['Shif
   ['Tab ← →', 'switch column'], ['j k ↑ ↓', 'move or scroll the column'], ['wheel', 'move or scroll the column'],
   ['THREAT MODEL', '[ ] section, Enter follow, o open code, ⌫ back, e edit, n new, PgUp PgDn scroll'], ['', 's fix status, p copy fix, r review threat, x export plan'],
   ['r', 'review the chosen file (SECURE CODE REVIEW), PgUp PgDn scroll code'], ['a', 'accept the finding'], ['f', 'mark as false positive'], ['u', 'undo your decision'],
-  ['GRAPHS', 'd depth, e export this file, w export all, r rebuild'], ['ARTIFACTS', 't threats, c code, s SARIF, h chat'],
+  ['GRAPHS', 'v calls or imports, d depth, e export file, w export all, r rebuild'], ['ARTIFACTS', 't threats, c code, s SARIF, h chat'],
   ['Esc', 'stop a review, or back to Chat'], ['q', 'quit'],
   ['In Settings', 'j k pick, Enter or ← → change, or click'], ['In Chat', 'Enter send, Esc stop or leave, ↑ ↓ scroll, Ctrl+C quit']];
 

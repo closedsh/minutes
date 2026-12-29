@@ -1,4 +1,5 @@
 // The ARTIFACTS tab: reports made from your results, and where they are kept.
+import { knowledgeJson } from './knowledge.js';
 import { wrap, clean } from './text.js';
 import { highlight } from './highlight.js';
 
@@ -85,6 +86,12 @@ export function remediationPlan(data) {
   })]);
 }
 
+export function lldReport(data) {
+  return tidy([`# Low level design: ${data.repo}`, '', 'Written by a local model from the source, the code graphs and CodeQL. Check it before relying on it.', '',
+    ...Object.entries(data.hld.lld).flatMap(([file, d]) => [`## ${file}`, '', ...d.functions.map((f) => `- **${f.name}**: takes ${f.input}; checks ${f.checks}; does ${f.danger}`), '',
+      ...(d.flows.length ? ['Data flows:', '', ...d.flows.map((x) => `- ${x}`), ''] : []), ...(d.missing.length ? ['Missing controls:', '', ...d.missing.map((x) => `- ${x}`), ''] : [])])]);
+}
+
 // Written after every scan, so ARTIFACTS has them.
 export function hldReport(data) {
   const h = data.hld;
@@ -99,6 +106,8 @@ export function hldReport(data) {
 
 export function writeReports(data) {
   if (data.hld) data.artifacts.write('hld', 'md', hldReport(data));
+  if (data.hld?.lld && Object.keys(data.hld.lld).length) data.artifacts.write('lld', 'md', lldReport(data));
+  if (data.knowledge) data.artifacts.write('knowledge-graph', 'json', knowledgeJson(data.knowledge));
   data.artifacts.write('threat-report', 'md', threatReport(data));
   data.artifacts.write('code-report', 'md', codeReport(data));
   data.artifacts.write('findings', 'sarif', sarif(data));

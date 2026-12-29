@@ -1,11 +1,22 @@
 // Read-only access to the repository under review. Every path goes through resolveInside.
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { configDir } from './settings.js';
 
 const SKIP_DIRS = new Set(['.git', '.harness', 'node_modules', 'vendor', 'dist', 'build', '.venv', 'venv', '__pycache__', '.aws', '.ssh']);
 const SECRET = /^(\.env(\..*)?|\.npmrc|\.netrc|\.pypirc|id_(rsa|dsa|ecdsa|ed25519).*|.*\.(pem|key|p12|pfx|keystore|tfstate)|.*(credential|secret)s?\.(json|ya?ml|toml|ini|txt))$/i;
 const MAX_BYTES = 200_000;
+
+// Whether the folder is part of a git project. Only looks for .git; git is never run.
+export function inGit(dir, home = os.homedir()) {
+  for (let d = path.resolve(dir); d !== path.dirname(d); d = path.dirname(d)) {
+    // A .git in the home folder is usually for dotfiles, so it says nothing about what is under it.
+    if (d === home) return false;
+    if (fs.existsSync(path.join(d, '.git'))) return true;
+  }
+  return false;
+}
 
 export function openRepo(dir) {
   const root = fs.realpathSync(dir);

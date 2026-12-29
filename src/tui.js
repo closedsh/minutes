@@ -1,11 +1,13 @@
 import readline from 'node:readline';
-import { initialState, update, render, click, selectedFinding, editKey, CHAT, CODE, THREATS } from './view.js';
+import { initialState, update, render, click, selectedFinding, editKey, CHAT, CODE, THREATS, GRAPHS } from './view.js';
 import { formKey, threatFor } from './threat-model.js';
 import { mergeReview } from './merge.js';
 import { remediationPlan } from './artifacts.js';
 import { hashOf } from './code-review.js';
 import { chatKey, chatEvent } from './chat-view.js';
 import { runPipeline, STEPS } from './pipeline.js';
+import { INSTALL } from './knowledge.js';
+import { codeqlSummary } from './codeql.js';
 import { writeReports } from './artifacts.js';
 import { newCodeReview } from './code-review.js';
 import { newGraphs } from './graph-view.js';
@@ -28,6 +30,8 @@ export function runTui(data, { onChange = () => {}, onCodeChange = () => {}, onM
   let reviewing = null;
   let reviewTimer;
   let stopScan = () => {};
+  let stopGraph = () => {};
+  let stopDatabase = () => {};
   // Synchronized update, redrawn from home, so there is no flicker.
   const draw = () => stdout.write(`\x1b[?2026h\x1b[H${render(state, stdout.columns, stdout.rows, { color: state.settings.color && !process.env.NO_COLOR }).join('\x1b[K\r\n')}\x1b[K\x1b[J\x1b[?2026l`);
 
@@ -39,6 +43,8 @@ export function runTui(data, { onChange = () => {}, onCodeChange = () => {}, onM
       clearInterval(timer);
       running?.abort();
       stopScan();
+      stopGraph();
+      stopDatabase();
       clearInterval(reviewTimer);
       reviewing?.abort();
       stdin.setRawMode(false);
@@ -59,6 +65,8 @@ export function runTui(data, { onChange = () => {}, onCodeChange = () => {}, onM
         saveSetting(key, value);
         if (key === 'mouse') stdout.write(value ? MOUSE_ON : MOUSE_OFF);
         if (chat) next = { ...next, model: nameOf(next.settings) };
+        // Turning CodeQL off also stops a database that is being built.
+        if (key === 'codeql' && !value) stopDatabase();
         // A different model or address starts over.
         if (['apiKey', 'apiUrl', 'customModel', 'model'].includes(key)) next = { ...next, test: null };
         if ((key === 'apiKey' || key === 'apiUrl') && chat) {
@@ -109,7 +117,7 @@ export function runTui(data, { onChange = () => {}, onCodeChange = () => {}, onM
         const files = scanner.files();
         state = { ...state, data: { ...state.data, files }, code: newCodeReview(), graphs: newGraphs() };
         // Progress: what is being worked on, and how the current prompt is going.
-        const progress = { n: 0, total: 0, file: '', pass: '', doing: 'loading the model', prompts: 0, tokens: 0, since: Date.now(), started: Date.now(), limit: scanner.agents(prefs), agents: {} };
+        const progress = { steps: STEPS.length, n: 0, total: 0, file: '', pass: '', doing: 'loading the model', prompts: 0, tokens: 0, since: Date.now(), started: Date.now(), limit: scanner.agents(prefs), agents: {} };
         state = { ...state, scanning: 'model: loading…', progress };
         reviewTimer = setInterval(() => { state.tick++; draw(); }, 500);
         // Each agent keeps its own line until it finishes its file.
@@ -127,7 +135,7 @@ export function runTui(data, { onChange = () => {}, onCodeChange = () => {}, onM
         draw();
         const stats = await runPipeline({
           ask: (text, schema) => { prompt(); return scanner.ask(text, schema, controller.signal, token, prefs); },
-          files, readLines: scanner.readLines, rounds: prefs.rounds, force, signal: controller.signal, model: scanner.model(prefs), agents: progress.limit,
+          files, readLines: scanner.readLines, knowledge: scanner.knowledge, codeql: prefs.codeql ? scanner.analyze : undefined, rounds: prefs.rounds, force, signal: controller.signal, model: scanner.model(prefs), agents: progress.limit,
           current: () => state.data,
           apply: (next) => { keep(next); state = { ...state, data: next }; onData(next); draw(); },
           onStep: step,
@@ -137,6 +145,7 @@ export function runTui(data, { onChange = () => {}, onCodeChange = () => {}, onM
             else log(`${e.kept ? '✓ kept' : '✗ dropped'} line ${e.line}: ${e.title}`, 'result');
           },
         });
+        if (stats.codeql.alerts) log(`CodeQL alerts: ${stats.codeql.alerts}, shown on SECURE CODE REVIEW and THREAT MODEL.`);
         log(stats.files ? `Model loop finished after ${stats.rounds} round(s) on ${stats.files} file(s). Threats: ${stats.threat.kept} of ${stats.threat.proposed} passed the second check. Code review: ${stats.review.kept} of ${stats.review.proposed}.${stats.failed ? ` ${stats.failed} answer(s) were unreadable.` : ''}${stats.left ? ` ${stats.left} file(s) wait for the next scan.` : ''}` : 'No file changed since the model last read it.');
         writeReports(state.data);
         log('A small local model misses bugs and invents others. No findings does not mean the code is safe.');
@@ -234,6 +243,43 @@ export function runTui(data, { onChange = () => {}, onCodeChange = () => {}, onM
         }
       }
     };
+    // The knowledge graph is built at start in a git project, and otherwise when GRAPHS is opened.
+    let graphing = null;
+    const showKnowledge = async (atStart = false) => {
+      if (!scanner?.knowledge || scanner.blocked || graphing || (!atStart && state.tab !== GRAPHS) || state.data.knowledge || state.data.knowledgeNote) return;
+      // At start it also says so on Chat, in one line that is updated when it is done.
+      const entry = atStart ? { kind: 'note', text: 'Git project: building the knowledge graph…' } : null;
+      if (entry) state.chat.log.push(entry);
+      graphing = new AbortController();
+      const set = (change) => { state = { ...state, data: { ...state.data, ...change } }; if (!restored) draw(); };
+      set({ knowledgeNote: 'Building the knowledge graph…' });
+      try {
+        const knowledge = await scanner.knowledge(scanner.files(), scanner.readLines, { signal: graphing.signal });
+        const missing = `For a knowledge graph, install Graphify: ${INSTALL}`;
+        if (entry) entry.text = knowledge ? `Knowledge graph ready: ${knowledge.symbols.size} functions and classes, ${knowledge.calls} calls. See GRAPHS.` : missing;
+        set({ knowledge, knowledgeNote: knowledge ? '' : missing });
+      } catch (err) {
+        if (entry) entry.text = err.message;
+        set({ knowledgeNote: err.message });
+      }
+      graphing = null;
+    };
+    stopGraph = () => graphing?.abort();
+    // In a git project the CodeQL database is made at start too, and remade only when code changed.
+    const database = new AbortController();
+    stopDatabase = () => database.abort();
+    const startCodeql = async () => {
+      const entry = { kind: 'note', text: 'Git project: building the CodeQL database…' };
+      state.chat.log.push(entry);
+      draw();
+      try {
+        const made = await scanner.codeql(scanner.files(), scanner.readLines, { signal: database.signal });
+        entry.text = codeqlSummary(made);
+      } catch (err) {
+        entry.text = database.signal.aborted ? 'CodeQL is off.' : err.message;
+      }
+      if (!restored) draw();
+    };
     const onChatKey = (ch, key) => {
       const action = chatKey(state.chat, ch, key, selectedFinding(state));
       if (action?.scan) startScan(true);
@@ -251,7 +297,8 @@ export function runTui(data, { onChange = () => {}, onCodeChange = () => {}, onM
         if (!report && key.ctrl && key.name === 'c') return close();
         if (!report && key.name === 'tab' && key.shift) {
           state = update({ ...state, edit: null }, 'shift-tab');
-          return draw();
+          draw();
+          return showKnowledge();
         }
         if (state.edit && !report) {
           apply(editKey(state, ch, key));
@@ -281,11 +328,14 @@ export function runTui(data, { onChange = () => {}, onCodeChange = () => {}, onM
         else if (report.wheel) next = update(state, report.wheel);
         else if (report.click) next = click(state, report.click, stdout.columns, stdout.rows);
         else return;
+        // Rebuilding the imports rebuilds the knowledge graph too.
+        if (state.tab === GRAPHS && !report && ch === 'r') next = { ...next, data: { ...next.data, knowledge: null, knowledgeNote: '' } };
         keep(next.data);
         const { pending } = next;
         apply({ ...next, pending: null });
         if (pending) run(pending);
         draw();
+        showKnowledge();
       } catch (err) {
         close(err);
       }
@@ -301,5 +351,9 @@ export function runTui(data, { onChange = () => {}, onCodeChange = () => {}, onM
     stdin.resume();
     if (scanner) log(scanner.blocked || `Type /scan to scan this folder.${state.data.findings.length ? ' The results shown are from your last scan.' : ''}`);
     draw();
+    if (scanner?.git && !scanner.blocked) {
+      showKnowledge(true);
+      if (scanner.codeql && state.settings.codeql) startCodeql();
+    }
   });
 }
