@@ -1,7 +1,8 @@
 // The ARTIFACTS tab: reports made from your results, and where they are kept.
 import { dfdMermaid, flowLine } from '../scan/dfd.js';
 import { knowledgeJson } from '../analysis/knowledge.js';
-import { wrap, clean } from './text.js';
+import { wrap, clean, inView } from './text.js';
+import { markdown, isMarkdown } from './markdown.js';
 import { highlight } from './highlight.js';
 
 const stamp = (date) => date.toISOString().slice(0, 19).replace(/[-:]/g, '').replace('T', '-');
@@ -149,7 +150,8 @@ export function artifactColumns(data, art, widths, height) {
   const names = data.artifacts.list();
   art.file = Math.max(0, Math.min(art.file, names.length - 1));
   const name = names[art.file];
-  const top = Math.max(0, Math.min(art.file - Math.floor(height / 2), names.length - height + 9));
+  // The names start below the nine lines of choices.
+  const top = (art.top = inView(art.top, art.file, art.file + 1, Math.max(1, height - 9), names.length));
   const left = [
     ...(art.note ? [...wrap(art.note, widths[0] - 2).map((t) => [[t, 'green']]), []] : []),
     [['MAKE', 'brand']],
@@ -161,13 +163,9 @@ export function artifactColumns(data, art, widths, height) {
 
   let right = [[['Press t, c, s or h to make one.', 'dim']]];
   if (name) {
-    const markdown = name.endsWith('.md');
     let text = '';
     try { text = data.artifacts.read(name); } catch (err) { text = err.message; }
-    right = text.split('\n').slice(0, 2000).flatMap((line) => {
-      if (!markdown) return [highlight(clean(line), 'x.js')];
-      return wrap(line, widths[1] - 2).map((t) => [[t, line.startsWith('#') ? 'brand' : line.startsWith('**') ? 'bold' : '']]);
-    });
+    right = isMarkdown(name) ? markdown(text, widths[1] - 2) : text.split('\n').slice(0, 2000).map((line) => highlight(clean(line), 'x.js'));
   }
   art.scroll = Math.min(art.scroll, Math.max(0, right.length - height));
   return { titles: ['ARTIFACTS', `PREVIEW  ${name ?? ''}`], blocks: [left, right.slice(art.scroll)] };

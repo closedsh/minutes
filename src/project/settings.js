@@ -65,6 +65,24 @@ export function saveSetting(key, value) {
   fs.renameSync(tmp, file());
 }
 
+// Column widths you have dragged, per tab, each as a share of the screen. Kept apart from the choices above.
+const columnsFile = () => path.join(configDir(), 'columns.json');
+const share = (x) => x === null || (typeof x === 'number' && x > 0 && x < 1);
+export function loadColumns() {
+  try {
+    return Object.fromEntries(Object.entries(JSON.parse(fs.readFileSync(columnsFile(), 'utf8'))).filter(([, v]) => Array.isArray(v) && v.length === 2 && v.every(share)));
+  } catch { return {}; }
+}
+export function saveColumns(sizes) {
+  // Only a matter of looks, so failing to write it is not worth stopping for.
+  try {
+    fs.mkdirSync(configDir(), { recursive: true, mode: 0o700 });
+    const tmp = `${columnsFile()}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(sizes) + '\n', { mode: 0o600 });
+    fs.renameSync(tmp, columnsFile());
+  } catch { /* see above */ }
+}
+
 export const modelOf = (settings) => settings.customModel || settings.model;
 
 export function show(setting, value) {

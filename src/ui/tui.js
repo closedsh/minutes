@@ -1,6 +1,6 @@
 import { usage } from '../model/model.js';
 import readline from 'node:readline';
-import { initialState, update, render, redraw, click, selectedFinding, editKey, selectedText, CHAT, CODE, THREATS, GRAPHS } from './view.js';
+import { initialState, update, render, redraw, click, selectedFinding, editKey, selectedText, dividerAt, dragDivider, sizeKey, CHAT, CODE, THREATS, GRAPHS } from './view.js';
 import { formKey, threatFor } from './threat-model.js';
 import { mergeReview } from '../scan/merge.js';
 import { remediationPlan } from './artifacts.js';
@@ -14,7 +14,7 @@ import { newCodeReview } from './code-review.js';
 import { newGraphs } from './graph-view.js';
 import { createMouse, MOUSE_ON, MOUSE_OFF } from './mouse.js';
 import { copyText } from './clipboard.js';
-import { loadSettings, saveSetting, modelOf, SETTINGS } from '../project/settings.js';
+import { loadSettings, saveSetting, loadColumns, saveColumns, modelOf, SETTINGS } from '../project/settings.js';
 
 export function runTui(data, { onChange = () => {}, onCodeChange = () => {}, onModelChange = () => {}, reviewer, threatReviewer, chat, model, session, modelName, scanner, testModel, onData = () => {} } = {}) {
   const { stdin, stdout } = process;
@@ -23,7 +23,8 @@ export function runTui(data, { onChange = () => {}, onCodeChange = () => {}, onM
   const settings = loadSettings();
   if (model) Object.assign(settings, { model, customModel: '' });
   if (session) settings.session = session.slice(0, 30);
-  let state = { ...initialState(data), settings };
+  let state = { ...initialState(data), settings, sizes: loadColumns() };
+  let dragging = null; // the column line held by the mouse
   const nameOf = (prefs) => modelName?.(prefs) ?? modelOf(prefs);
   if (chat) state.model = nameOf(settings);
   state.local = !!modelName;
@@ -34,14 +35,54 @@ export function runTui(data, { onChange = () => {}, onCodeChange = () => {}, onM
   let stopScan = () => {};
   let stopGraph = () => {};
   let stopDatabase = () => {};
-  // Synchronized update, redrawn from home, so there is no flicker.
-  const draw = () => stdout.write(redraw(render({ ...state, usage }, stdout.columns, stdout.rows, { color: state.settings.color && !process.env.NO_COLOR }), stdout.rows));
+  // Drawing is grouped: straight away if the screen has been still, otherwise once after a short wait.
+  const FRAME = 30;
+  let shown = null; // the lines on the screen; null draws all of them
+  let drawnAt = 0;
+  let due = null;
+  let closed = false;
+  let fail = () => {};
+  const paintNow = () => {
+    clearTimeout(due);
+    due = null;
+    if (closed) return;
+    drawnAt = Date.now();
+    const lines = render({ ...state, usage }, stdout.columns, stdout.rows, { color: state.settings.color && !process.env.NO_COLOR });
+    stdout.write(redraw(lines, stdout.rows, lines.length <= stdout.rows ? shown : null));
+    shown = lines;
+  };
+  const draw = () => {
+    if (due) return;
+    const wait = FRAME - (Date.now() - drawnAt);
+    if (wait <= 0) return paintNow();
+    due = setTimeout(() => { try { paintNow(); } catch (err) { fail(err); } }, wait);
+  };
+  const redrawAll = () => { shown = null; draw(); };
 
   return new Promise((resolve, reject) => {
     let restored = false;
+    // What has changed and is not yet on disk.
+    const unsaved = new Set();
+    let saving = null;
+    const write = (data) => {
+      clearTimeout(saving);
+      saving = null;
+      if (unsaved.has('memory')) scanner?.memory?.note(data);
+      if (unsaved.has('findings')) onChange(data);
+      if (unsaved.has('code')) onCodeChange(data);
+      if (unsaved.has('model')) onModelChange(data);
+      unsaved.clear();
+    };
+    // Runs from a timer and on the way out, where an error has no one to catch it.
+    const flush = () => {
+      try { write(state.data); } catch (err) { state.chat.log.push({ kind: 'error', text: `Could not save: ${err.message}` }); }
+    };
     const restore = () => {
       if (restored) return;
       restored = true;
+      closed = true;
+      clearTimeout(due);
+      flush();
       clearInterval(timer);
       running?.abort();
       stopScan();
@@ -55,7 +96,7 @@ export function runTui(data, { onChange = () => {}, onCodeChange = () => {}, onM
     };
     const close = (err) => {
       stdin.off('keypress', onKey);
-      stdout.off('resize', draw);
+      stdout.off('resize', redrawAll);
       restore();
       err ? reject(err) : resolve();
     };
@@ -162,6 +203,7 @@ export function runTui(data, { onChange = () => {}, onCodeChange = () => {}, onM
       }
       clearInterval(reviewTimer);
       scanning = null;
+      flush(); // what the last second of the scan found
       state = { ...state, scanning: '', progress: null };
       if (!restored) draw();
     };
@@ -201,10 +243,14 @@ export function runTui(data, { onChange = () => {}, onCodeChange = () => {}, onM
     // Saves whichever files the change touched.
     const keep = (data) => {
       if (data === state.data) return;
-      if (data.findings !== state.data.findings || data.codeResults !== state.data.codeResults) scanner?.memory?.note(data);
-      if (data.findings !== state.data.findings || data.reviewed !== state.data.reviewed) onChange(data);
-      if (data.codeResults !== state.data.codeResults) onCodeChange(data);
-      if (['hld', 'boundaries', 'entries', 'exits', 'threats', 'actors', 'assets'].some((k) => data[k] !== state.data[k])) onModelChange(data);
+      const changed = (...keys) => keys.some((k) => data[k] !== state.data[k]);
+      if (changed('findings', 'codeResults')) unsaved.add('memory');
+      if (changed('findings', 'reviewed')) unsaved.add('findings');
+      if (changed('codeResults')) unsaved.add('code');
+      if (changed('hld', 'dfd', 'boundaries', 'entries', 'exits', 'threats', 'actors', 'assets')) unsaved.add('model');
+      // A scan changes the results many times a second, so then they are written once a second.
+      if (!scanning) write(data);
+      else saving ??= setTimeout(flush, 1000);
     };
     const note = (text) => { state = { ...state, tm: { ...state.tm, busy: null, note: text } }; };
     const reviewThreatNow = async () => {
@@ -300,16 +346,30 @@ export function runTui(data, { onChange = () => {}, onCodeChange = () => {}, onM
       else if (action?.rename) state = { ...state, settings: { ...state.settings, session: action.rename } };
       if (!state.chat.pasting) draw();
     };
+    fail = close;
     const onKey = (ch, key = {}) => {
       try {
         const report = mouse(ch, key);
         if (!report && key.ctrl && key.name === 'c') return close();
+        // Draws everything again, should something else have written over the screen.
+        if (!report && key.ctrl && key.name === 'l') return redrawAll();
         // A new press or key ends the last selection.
         if ((!report || report.press) && (state.selection || state.flash)) {
           state = { ...state, selection: null, flash: '' };
           draw();
         }
-        if (report?.press) return;
+        if (report?.press) {
+          dragging = dividerAt(state, report.press, stdout.columns, stdout.rows);
+          return;
+        }
+        if (report?.select && dragging !== null) {
+          state = dragDivider(state, dragging, report.select.to.x, stdout.columns);
+          if (report.done) {
+            dragging = null;
+            saveColumns(state.sizes);
+          }
+          return draw();
+        }
         if (report?.select) {
           state = { ...state, selection: report.select };
           if (report.done) {
@@ -344,6 +404,11 @@ export function runTui(data, { onChange = () => {}, onCodeChange = () => {}, onM
           return draw();
         }
         if (!report && ch === 'q') return close();
+        if (!report && ['<', '>', '='].includes(ch)) {
+          state = sizeKey(state, ch, stdout.columns);
+          saveColumns(state.sizes);
+          return draw();
+        }
         if (scanner && !report && key.name === 'r' && (state.tab === CODE || state.tab === THREATS)) return startScan(true);
         if (!report && key.name === 'escape' && scanning && state.tab !== CHAT) return scanning.abort();
         if (state.tab === CODE && !report && key.name === 'r') return startReview();
@@ -373,7 +438,7 @@ export function runTui(data, { onChange = () => {}, onCodeChange = () => {}, onM
     // Alternate screen, hidden cursor, no auto-wrap.
     stdout.write('\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[?2004h' + (state.settings.mouse ? MOUSE_ON : ''));
     stdin.on('keypress', onKey);
-    stdout.on('resize', draw);
+    stdout.on('resize', redrawAll);
     stdin.resume();
     if (scanner) log(scanner.blocked || `Type /scan to scan this folder.${state.data.findings.length ? ' The results shown are from your last scan.' : ''}`);
     draw();

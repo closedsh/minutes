@@ -42,7 +42,7 @@ const dfd = {
 };
 
 const threat = (id, flow, stride, severity, title, file, actor, asset, parts, mitigation) => ({
-  id, stride, severity, title, files: [file], actors: [actor], assets: [asset], likelihood: severity === 'medium' ? 2 : 3, impact: severity === 'critical' ? 4 : 3,
+  id, stride, severity, title, files: [file], actors: [actor], assets: [asset], likelihood: { critical: 4, high: 3, medium: 2 }[severity] ?? 1, impact: severity === 'critical' ? 4 : 3,
   preconditions: [parts.prerequisites], mitigation, flow: flowLine(flows[flow]),
   description: statement({ ...parts, stride, source: demo.actors.find((a) => a.id === actor).name, asset: demo.assets.find((a) => a.id === asset).name }),
 });
@@ -118,7 +118,8 @@ const screens = {
   '06-exit-points': section(2),
   '07-threat-actors': section(3),
   '08-assets': section(4),
-  '09-remediations': section(5),
+  '09-remediations': section(6),
+  '18-threat-dfd': section(5),
   '10-secure-code-review': start(CODE),
   '11-graph-calls': graphs,
   '12-graph-imports': press(graphs, 'v'),

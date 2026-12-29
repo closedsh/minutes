@@ -21,6 +21,14 @@ export const demo = {
     { id: 'D2', name: 'Order database', sensitivity: 'PII', location: 'PostgreSQL' },
     { id: 'D3', name: 'Money', sensitivity: 'Financial', location: 'Payment provider' },
   ],
+  dfd: {
+    externals: ['Customer', 'Support agent', 'Payment provider'],
+    stores: ['Order database'],
+    processes: [['Invoice API', 'api/invoices.py'], ['Order API', 'api/orders.py'], ['Refund API', 'api/refunds.py'], ['Webhook handler', 'webhooks/verify.py']].map(([name, file], i) => ({ id: `P${i + 1}`, name, files: [file] })),
+    flows: [['Customer', 'Invoice API', 'invoice_id from the URL', true], ['Invoice API', 'Customer', 'the invoice', true], ['Customer', 'Order API', 'search text', true],
+      ['Order API', 'Order database', 'SQL query', false], ['Support agent', 'Refund API', 'refund request', true], ['Refund API', 'Order database', 'refund record', false],
+      ['Payment provider', 'Webhook handler', 'payment event', true], ['Webhook handler', 'Order database', 'order marked paid', false]].map(([from, to, data, crosses], i) => ({ id: `F${i + 1}`, from, to, data, crosses })),
+  },
   threats: [
     { id: 'T1', actors: ['A1'], assets: ['D1'], likelihood: 3, impact: 4, preconditions: ['has any account', 'IDs are sequential'], stride: 'Elevation of privilege', severity: 'critical', title: "Read another user's invoice", description: 'A signed-in user asks for an invoice that is not theirs.', files: ['api/invoices.py'] },
     { id: 'T2', actors: ['A1'], assets: ['D1', 'D2'], likelihood: 3, impact: 3, preconditions: ['has any account'], stride: 'Tampering', severity: 'high', title: 'SQL injection in order search', description: 'Search text changes the query.', files: ['api/orders.py'] },

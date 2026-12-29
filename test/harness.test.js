@@ -8,7 +8,10 @@ import Anthropic from '@anthropic-ai/sdk';
 import { openRepo, inGit } from '../src/project/repo.js';
 import { load, save } from '../src/project/store.js';
 import { clean } from '../src/ui/text.js';
-import { redraw, render, update, initialState, click, frame, selectedText } from '../src/ui/view.js';
+import { overviewColumns, summary, zoneOf } from '../src/ui/overview.js';
+import { markdown } from '../src/ui/markdown.js';
+import { inView } from '../src/ui/text.js';
+import { dividerAt, dragDivider, sizeKey, columnsOf, redraw, render, update, initialState, click, frame, selectedText } from '../src/ui/view.js';
 import { createMouse } from '../src/ui/mouse.js';
 import { redact } from '../src/shared/redact.js';
 import http from 'node:http';
@@ -112,12 +115,12 @@ test('mouse clicks open tabs and pick findings', () => {
   assert.equal(click(state, at((t) => t.tab === 5), 120, 36).tab, 5);
   assert.equal(click(state, at((t) => t.item === 1), 120, 36).tm.pos[0], 1);
   assert.equal(click(state, at((t) => t.section === 3), 120, 36).tm.section, 3);
-  assert.equal(click(state, at((t) => t.section === 5), 120, 36).tm.section, 5);
+  assert.equal(click(state, at((t) => t.section === 6), 120, 36).tm.section, 6);
   assert.equal(click(state, at((t) => t.link?.type === 'asset'), 120, 36).tm.section, 4);
   const mouse = createMouse();
   mouse(undefined, { sequence: '\x1b[<' });
   for (const ch of '0;5;7') mouse(ch, {});
-  assert.deepEqual(mouse('M', {}), { press: true });
+  assert.ok(mouse('M', {}).press);
   const send = (body, end) => {
     mouse(undefined, { sequence: '\x1b[<' });
     for (const ch of body) mouse(ch, {});
@@ -351,7 +354,7 @@ test('GRAPHS draws and exports, ARTIFACTS previews', () => {
   state = update(state, '5');
   assert.match(screen(), /graph-file-[\s\S]*flowchart LR/);
   state = update(state, 't');
-  assert.match(screen(), /# Threat model/);
+  assert.match(screen(), /Threat model: [^\n]*\n[^\n]*━/); // formatted, without the # marks
   for (const tab of ['4', '5']) for (const width of [40, 80, 140]) for (const line of render(update(state, tab), width, 24)) assert.equal([...line].length, width);
 });
 
@@ -368,9 +371,9 @@ test('reports leave out false positives, and artifacts never overwrite or follow
   assert.throws(() => store.read('link.md'), /symlink/);
 });
 
-test('six sections are linked, and links lead there and back', () => {
+test('seven sections are linked, and links lead there and back', () => {
   let state = update(initialState(demo), '2');
-  assert.deepEqual([0, 1, 2, 3, 4, 5].map((n) => items(state.data, n).length), [4, 3, 2, 3, 3, 3]);
+  assert.deepEqual([0, 1, 2, 3, 4, 6].map((n) => items(state.data, n).length), [4, 3, 2, 3, 3, 3]);
   assert.deepEqual(links(state.data, state.tm).map((l) => l.type), ['entry', 'exit', 'actor', 'asset', 'code']);
   assert.match(render(state, 130, 40).join('\n'), /CODE REVIEW[\s\S]*1 finding in this/);
   assert.ok(!render(state, 130, 40).join('\n').includes('No ownership check'));
@@ -379,14 +382,14 @@ test('six sections are linked, and links lead there and back', () => {
   assert.equal(state.tm.section, 1); // the first link is an entry point
   assert.equal(update(state, 'backspace').tm.section, 0);
   for (const key of ['[', ']']) assert.ok(update(state, key).tm.section !== 1);
-  for (let section = 0; section < 6; section++) {
+  for (let section = 0; section < 7; section++) {
     for (const width of [40, 80, 130]) for (const line of render({ ...state, tm: { ...newModel(), section } }, width, 30)) assert.equal([...line].length, width, `${section}/${width}`);
   }
 });
 
 test('fix status, export plan, and re-review only confirms what it can', () => {
   let state = update(initialState(demo), '2');
-  state = { ...state, tm: { ...state.tm, section: 5 } };
+  state = { ...state, tm: { ...state.tm, section: 6 } };
   state = update(update(state, 's'), 's'); // to do → doing → done
   const done = state.data.findings.find((f) => f.fixStatus === 'done');
   assert.match(remediationPlan(state.data), /Status: done/);
@@ -449,7 +452,7 @@ test('a threat counts the code findings in its files but does not list them', ()
   assert.equal(items(state.data, 0).length, demo.threats.length);
   state = update(update(state, 'tab'), 'a'); // decisions are made on the code review tab
   assert.equal(state.data.findings[0].decision, null);
-  assert.equal(items(state.data, 5).length, 5);
+  assert.equal(items(state.data, 6).length, 5);
 });
 
 test('secret values are hidden, placeholders are not', () => {
@@ -739,4 +742,162 @@ test('nothing is cleared after a full line, so the right border stays', () => {
   const out = redraw(['ab│', 'cd│'], 2);
   assert.ok(!/│\x1b\[[0-9]*[KJ]/.test(out));
   assert.ok(redraw(['small'], 3).includes('\x1b[J'));
+});
+
+test('the screens stay quick with many threats and findings', () => {
+  const files = Array.from({ length: 2000 }, (_, i) => `src/file${i}.py`);
+  const finding = (i) => ({ title: `Finding ${i}`, severity: 'high', startLine: 1, endLine: 1, why: 'w', evidence: 'e', fix: 'f', flow: [] });
+  const codeResults = Object.fromEntries(Array.from({ length: 500 }, (_, i) => [files[i], { summary: '', hash: 'x', findings: [finding(i)] }]));
+  const threats = Array.from({ length: 300 }, (_, i) => ({ id: `D-${i}`, title: `Threat ${i}`, severity: 'high', stride: 'Tampering', description: 'd', files: [files[i]], actors: [], assets: [], preconditions: [], likelihood: 2, impact: 2 }));
+  const data = { repo: 'big', files, codeResults, threats, findings: [], reviewed: {}, actors: [], assets: [], entries: [], exits: [], boundaries: [], readFile: () => ['x = 1'], artifacts: { list: () => [] } };
+  for (const tab of ['2', '3']) {
+    const state = update(initialState(data), tab);
+    // The best of five, so a busy machine does not fail the test.
+    const best = Math.min(...Array.from({ length: 5 }, () => {
+      const start = performance.now();
+      frame(state, 160, 48);
+      return performance.now() - start;
+    }));
+    assert.ok(best < 50, `tab ${tab} took ${Math.round(best)} ms`);
+  }
+});
+
+test('only the lines that changed are written again', () => {
+  const out = redraw(['one', 'TWO', 'three'], 3, ['one', 'two', 'three']);
+  assert.ok(out.includes('\x1b[2;1H\x1b[KTWO'));
+  assert.ok(!out.includes('one') && !out.includes('three'));
+  assert.equal(redraw(['same'], 1, ['same']), '');
+  assert.ok(redraw(['a'], 3, ['a', 'b']).includes('\x1b[2;1H\x1b[J'));
+});
+
+test('file lines are read again when the file changes', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kept-'));
+  fs.writeFileSync(path.join(root, 'a.py'), 'one');
+  const repo = openRepo(root);
+  assert.equal(repo.readLines('a.py'), repo.readLines('a.py'));
+  fs.writeFileSync(path.join(root, 'a.py'), 'changed');
+  assert.deepEqual(repo.readLines('a.py'), ['changed']);
+  fs.rmSync(root, { recursive: true });
+});
+
+test('the overview rates the risk and draws the heat map', () => {
+  const finding = (severity, more = {}) => ({ title: severity, severity, startLine: 1, ...more });
+  const data = { findings: [], reviewed: {}, assets: [], threats: [{ id: 'D-1', title: 't', severity: 'critical', stride: 'Spoofing', files: [], likelihood: 4, impact: 4 }],
+    codeResults: { 'a.py': { findings: [finding('critical', { fixStatus: 'done' }), finding('high'), finding('critical', { decision: 'false_positive' })] } } };
+  const s = summary(data);
+  // Neither a fixed finding nor a false positive sets the rating.
+  assert.equal(s.rating, 'high');
+  assert.deepEqual(s.files, [{ file: 'a.py', n: 1, severity: 'high' }]);
+  assert.equal(zoneOf(4, 4), 'critical');
+  assert.equal(zoneOf(1, 3), 'low');
+  const text = overviewColumns(data, [40, 70, 46]).flat().map((line) => line.map(([t]) => t).join('')).join('\n');
+  assert.match(text, /HIGH RISK/);
+  assert.match(text, /v\.likely [^\n]*1/);
+});
+
+test('the overview scrolls when it does not fit', () => {
+  const tab = update(initialState(demo), '6');
+  const before = render(tab, 80, 24).join('\n');
+  const after = render(update(update(tab, 'pagedown'), 'pagedown'), 80, 24).join('\n');
+  assert.notEqual(before, after);
+});
+
+test('column lines can be dragged and keys resize the chosen column', () => {
+  const tab = update(initialState(demo), '2');
+  const [a, b, c] = columnsOf(tab, 140);
+  const y = 20;
+  assert.equal(dividerAt(tab, { x: a + 2, y }, 140, 40), 0);
+  assert.equal(dividerAt(tab, { x: a + b + 3, y }, 140, 40), 1);
+  assert.equal(dividerAt(tab, { x: 1, y }, 140, 40), null); // the outer border stays put
+  const wide = dragDivider(tab, 0, a + 12, 140);
+  assert.deepEqual(columnsOf(wide, 140), [a + 10, b - 10, c]);
+  assert.equal(dividerAt(wide, { x: a + 12, y }, 140, 40), 0);
+  // No column can be squeezed away, however far the line is dragged.
+  assert.ok(columnsOf(dragDivider(tab, 0, 500, 140), 140).every((n) => n >= 20));
+  assert.ok(columnsOf(dragDivider(tab, 1, -50, 140), 140).every((n) => n >= 20));
+  assert.equal(columnsOf(sizeKey(tab, '>', 140), 140)[0], a + 4);
+  assert.deepEqual(columnsOf(sizeKey(wide, '=', 140), 140), [a, b, c]);
+  for (const number of ['2', '3', '6']) {
+    const shown = dragDivider(update(initialState(demo), number), 0, 60, 140);
+    for (const line of render(shown, 140, 40)) assert.equal([...line].length, 140);
+  }
+});
+
+test('clicking a file leaves the arrow keys on the files', () => {
+  const data = { ...demo, files: ['a.py', 'b.py', 'c.py'], readFile: () => ['x = 1'], codeResults: {} };
+  const tab = update(initialState(data), '3');
+  const screen = frame(tab, 140, 40).map((line) => line.map(([t]) => t).join(''));
+  const y = screen.findIndex((line) => line.includes('b.py'));
+  const clicked = click(tab, { x: screen[y].indexOf('b.py') + 1, y: y + 1 }, 140, 40);
+  assert.equal(clicked.code.file, 1);
+  assert.equal(update(clicked, 'down').code.file, 2);
+  assert.equal(update(clicked, 'up').code.file, 0);
+});
+
+test('clicking in a long list leaves the line under the pointer', () => {
+  const files = Array.from({ length: 80 }, (_, i) => `file${String(i).padStart(2, '0')}.py`);
+  const findings = (i) => ({ summary: '', hash: 'x', findings: [{ title: `Bug ${i}`, severity: 'high', startLine: 1, endLine: 1, why: 'w', evidence: 'e', fix: 'f', flow: [] }] });
+  const threats = files.map((file, i) => ({ id: `D-${i}`, title: `Threat ${i}`, severity: 'high', stride: 'Tampering', description: 'd', files: [file], actors: [], assets: [], preconditions: [], likelihood: 2, impact: 2 }));
+  const data = { ...demo, files, readFile: () => ['x = 1'], findings: [], threats, codeResults: Object.fromEntries(files.map((f, i) => [f, findings(i)])) };
+  const lines = (state) => frame(state, 140, 40).map((line) => line.map(([t]) => t).join(''));
+  for (const [tab, name] of [['3', 'file05.py'], ['3', 'Bug 7'], ['2', 'Threat 8']]) {
+    let state = update(initialState(data), tab);
+    for (let i = 0; i < 3; i++) lines(state);
+    const y = lines(state).findIndex((line) => line.includes(name));
+    const x = lines(state)[y].indexOf(name);
+    state = click(state, { x: x + 1, y: y + 1 }, 140, 40);
+    assert.equal(lines(state)[y].indexOf(name), x, `${name} moved`);
+  }
+});
+
+test('a list scrolls only when the choice would leave it', () => {
+  assert.equal(inView(0, 5, 6, 10, 100), 0);
+  assert.equal(inView(0, 10, 11, 10, 100), 1);
+  assert.equal(inView(20, 12, 13, 10, 100), 12);
+  assert.equal(inView(50, 3, 4, 10, 8), 0);
+});
+
+test('the DFD section draws the diagram, and its boxes can be clicked', () => {
+  const tab = update(initialState(demo), '2');
+  const dfd = { ...tab, tm: { ...tab.tm, section: 5 } };
+  const text = frame(dfd, 160, 48).map((line) => line.map(([t]) => t).join(''));
+  for (const name of ['EXTERNAL', 'PROCESSES', 'STORES', 'Customer', 'Order database', '▶', '┊']) assert.ok(text.some((line) => line.includes(name)), name);
+  // Click the box in the picture, not the name in the list.
+  const y = text.findIndex((line) => line.includes('│ Invoice API'));
+  const chosen = click(dfd, { x: text[y].indexOf('│ Invoice API') + 3, y: y + 1 }, 160, 48);
+  const after = frame(chosen, 160, 48).map((line) => line.map(([t]) => t).join('\n')).join('\n');
+  assert.match(after, /COMES IN/);
+  assert.match(after, /F1 invoice_id/);
+  for (const width of [40, 90, 120, 200]) for (const line of render(dfd, width, 30)) assert.equal([...line].length, width);
+  assert.equal(items({ ...demo, dfd: undefined }, 5).length, 0);
+});
+
+test('markdown is shown formatted, never as its source', () => {
+  const source = ['# Title', '', 'Some **bold**, `code` and a [link](https://example.com).', '', '- [x] done', '- item', '> quoted', '', '| Key | Result |', '|---|---|', '| `q` | Quits |', '', '```py', 'x = "**not bold**"', '```', '<details>', '<summary>More</summary>', '</details>'].join('\n');
+  const lines = markdown(source, 60);
+  const text = lines.map((line) => line.map(([t]) => t).join('')).join('\n');
+  assert.match(text, /^Title\n━+/);
+  assert.match(text, /Some bold, code and a link \(https:\/\/example\.com\)\./);
+  assert.match(text, /☑ done\n• item\n▏ quoted/);
+  assert.match(text, /Key ┆ Result\n╌+┿╌+\nq   ┆ Quits/);
+  assert.match(text, /▏ x = "\*\*not bold\*\*"/); // code is left as written
+  assert.ok(!/```|\|---|<summary>|^# /m.test(text));
+  assert.ok(lines.flat().some(([t, style]) => t === 'bold' && style === 'bold'));
+  for (const w of [20, 30, 40]) for (const line of markdown(source, w)) assert.ok(line.map(([t]) => t).join('').trimEnd().length <= Math.max(w, 9), `${w}: ${line.map(([t]) => t).join('')}`);
+});
+
+test('long code lines are carried on, not cut off', () => {
+  const lines = markdown('```\n    one two three four five six seven\n```', 16).map((line) => line.map(([t]) => t).join(''));
+  assert.ok(lines.every((line) => line.length <= 16));
+  assert.equal(lines.map((line) => line.slice(4)).join(''), '    one two three four five six seven');
+});
+
+test('a markdown file opens formatted in the preview and in code review', () => {
+  const doc = ['# Heading', '', '**bold** words'];
+  const data = { ...demo, files: ['README.md'], readFile: () => doc, codeResults: {}, findings: [], artifacts: { list: () => ['report.md'], read: () => doc.join('\n') } };
+  for (const tab of ['3', '5']) {
+    const text = frame(update(initialState(data), tab), 140, 40).map((line) => line.map(([t]) => t).join('')).join('\n');
+    assert.match(text, /bold words/);
+    assert.ok(!text.includes('**') && !text.includes('# Heading'), tab);
+  }
 });

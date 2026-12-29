@@ -1,8 +1,9 @@
 // The SECURE CODE REVIEW tab: findings, then files and code, then details. No terminal access here.
 import { redact } from '../shared/redact.js';
 import { hashOf } from '../shared/hash.js';
-import { fit, wrap } from './text.js';
+import { fit, wrap, inView } from './text.js';
 import { highlight } from './highlight.js';
+import { markdown, isMarkdown } from './markdown.js';
 
 const STATUS = { accepted: ['✓ accepted', 'green'], false_positive: ['✗ false positive', 'dim'], open: ['● open', 'amber'] };
 const SPIN = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏';
@@ -20,10 +21,19 @@ const findingsOf = (data, file) => [
 ].sort((a, b) => a.startLine - b.startLine);
 
 const SEVERITIES = ['critical', 'high', 'medium', 'low'];
-// Every finding, worst first, with where it sits.
-const everyFinding = (data) => (data.files ?? [])
-  .flatMap((name, file) => findingsOf(data, name).map((f, pick) => ({ ...f, at: { file, pick } })))
-  .sort((a, b) => SEVERITIES.indexOf(a.severity) - SEVERITIES.indexOf(b.severity));
+// Every finding, worst first, with where it sits. Made once for each set of results: the data is
+// never changed in place.
+const made = new WeakMap();
+function everyFinding(data) {
+  const from = [data.findings, data.codeResults, data.threats];
+  const last = data.files && made.get(data.files);
+  if (last && last.from.every((x, i) => x === from[i])) return last.all;
+  const all = (data.files ?? [])
+    .flatMap((name, file) => findingsOf(data, name).map((f, pick) => ({ ...f, at: { file, pick } })))
+    .sort((a, b) => SEVERITIES.indexOf(a.severity) - SEVERITIES.indexOf(b.severity));
+  if (data.files) made.set(data.files, { from, all });
+  return all;
+}
 
 const current = (data, code) => data.files?.[code.file];
 export const codeFinding = (data, code) => findingsOf(data, current(data, code))[code.pick] ?? null;
@@ -111,6 +121,7 @@ export function codeColumns(data, code, widths, height, tick) {
   const all = everyFinding(data);
   const left = [];
   let from = 0;
+  let to = 0;
   all.forEach((f, i) => {
     const on = f.at.file === code.file && f.at.pick === code.pick;
     const target = { finding: i };
@@ -122,12 +133,13 @@ export function codeColumns(data, code, widths, height, tick) {
     // An open finding that has been validated shows the verdict in place of "open".
     const state = !f.decision && f.verdict ? [`● ${f.verdict}`, f.verdict === 'confirmed' ? 'green' : 'amber'] : [label, style];
     left.push([mark, [` ${f.file.split('/').at(-1)}:${f.startLine}  `, 'dim', target], [...state, target]], []);
+    if (on) to = left.length - 1;
   });
   if (!all.length) left.push([['No findings yet.', 'dim']], [['Pick a file and press r.', 'dim']]);
 
   // Column 2: the files, then the chosen file's code.
   const rows = Math.min(files.length, Math.max(3, Math.floor(height * 0.25)));
-  const top = Math.max(0, Math.min(code.file - Math.floor(rows / 2), files.length - rows));
+  const top = (code.fileTop = inView(code.fileTop, code.file, code.file + 1, rows, files.length));
   const list = files.slice(top, top + rows).map((name, n) => {
     const i = top + n;
     const mine = findingsOf(data, name);
@@ -141,8 +153,10 @@ export function codeColumns(data, code, widths, height, tick) {
   });
   const room = Math.max(1, height - rows - 1);
   // Clamped here because only the layout knows how long a column is.
-  code.scroll = Math.min(code.scroll, Math.max(0, lines.length - room));
-  const source = problem ? [[[problem, 'critical']]] : lines.slice(code.scroll, code.scroll + room).map((l, n) => {
+  // A markdown file is shown formatted. One with findings is shown as source, so their lines can be seen.
+  const formatted = !problem && isMarkdown(file) && !findings.length ? markdown(lines.join('\n'), widths[1] - 2) : null;
+  code.scroll = Math.min(code.scroll, Math.max(0, (formatted ?? lines).length - room));
+  const source = problem ? [[[problem, 'critical']]] : formatted ? formatted.slice(code.scroll, code.scroll + room) : lines.slice(code.scroll, code.scroll + room).map((l, n) => {
     const number = code.scroll + n + 1;
     const hot = findings.some((f) => number >= f.startLine && number <= f.endLine && !stale(f));
     return [[hot ? '▶' : ' ', hot ? 'hotmark' : ''], [`${String(number).padStart(4)} │ `, hot ? 'hotmark' : 'dim'], ...highlight(l.replace(/\t/g, '  '), file, hot)];
@@ -200,7 +214,7 @@ export function codeColumns(data, code, widths, height, tick) {
 
   return {
     titles,
-    blocks: [left.slice(Math.max(0, Math.min(from, left.length - height))), middle, right.slice(code.detail).map((spans) => fit(spans, w + 1))],
+    blocks: [left.slice((code.findTop = inView(code.findTop, from, to, height, left.length))), middle, right.slice(code.detail).map((spans) => fit(spans, w + 1))],
   };
 }
 

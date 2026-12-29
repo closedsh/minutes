@@ -47,6 +47,13 @@ export function spread(left, right, w) {
   return fit([...fit(left, Math.max(0, w - rw)), ...right], w);
 }
 
+// Where a list starts: where it was, moved only as far as it takes to show lines `from` to `to`.
+// A list that re-centres on the choice moves the line you clicked away from the pointer.
+export function inView(top, from, to, rows, total) {
+  const next = Math.max(Math.min(top ?? 0, from), Math.min(to - rows, from));
+  return Math.max(0, Math.min(next, total - rows));
+}
+
 export function wrap(s, w) {
   const out = [];
   for (const para of String(s ?? '').split('\n')) {
@@ -78,9 +85,10 @@ export function wrap(s, w) {
 
 const fg = (n) => `38;5;${n}`;
 const CODES = {
-  cursor: '7', selected: '7', dim: fg(245), bold: '1', frame: fg(61), brand: `1;${fg(213)}`, teal: fg(44), tealBold: `1;${fg(44)}`,
+  cursor: '7', selected: '7', italic: '3', dim: fg(245), bold: '1', frame: fg(61), brand: `1;${fg(213)}`, teal: fg(44), tealBold: `1;${fg(44)}`,
   bar: `1;${fg(16)};48;5;44`, green: fg(114), greenBold: `1;${fg(114)}`, blue: fg(75), purple: fg(177), amber: fg(214), orange: fg(208),
   critical: `1;${fg(203)}`, high: `1;${fg(208)}`, medium: `1;${fg(221)}`, low: `1;${fg(75)}`,
+  heatCritical: `${fg(203)};48;5;52`, heatHigh: `${fg(208)};48;5;94`, heatMedium: `${fg(221)};48;5;58`, heatLow: `${fg(245)};48;5;236`,
   criticalBar: `1;${fg(231)};48;5;160`, highBar: `1;${fg(16)};48;5;208`, mediumBar: `1;${fg(16)};48;5;221`, lowBar: `1;${fg(16)};48;5;75`,
   kw: fg(177), str: fg(114), num: fg(215), com: fg(245),
   hot: '48;5;52', hotkw: `${fg(183)};48;5;52`, hotstr: `${fg(157)};48;5;52`, hotnum: `${fg(222)};48;5;52`, hotcom: `${fg(181)};48;5;52`, hotmark: `1;${fg(210)};48;5;52`,

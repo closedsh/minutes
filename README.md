@@ -58,6 +58,11 @@ Each threat is one sentence in the AWS threat grammar:
 
 The tab also shows entry points, exit points, actors, assets and remediations.
 
+**DFD** draws the data flow diagram. Click a box to see only the flows of that box.
+If the diagram does not show, make the column wider.
+
+![Data flow diagram](assets/18-threat-dfd.png)
+
 ![Entry points](assets/05-entry-points.png)
 
 ## Secure code review
@@ -72,6 +77,17 @@ CodeQL runs its own queries. minutes then validates all findings:
 ![Secure code review](assets/10-secure-code-review.png)
 
 Press `a` to accept a finding. Press `f` to mark a false positive. Press `u` to undo.
+
+## Overview
+
+The overview shows the risk of the project on one screen:
+
+- The risk level, from the worst unfixed finding.
+- A heat map of the threats by likelihood and impact.
+- The files and assets with the most risk.
+- The progress of the fixes.
+
+![Overview](assets/15-overview.png)
 
 ## Graphs
 
@@ -100,11 +116,14 @@ Ask questions about the code. Chat can read files. It cannot change them or run 
 |---|---|
 | `Shift+Tab` | Opens the next tab. |
 | `Tab` | Moves to the next column. |
+| `<` `>` | Makes the column narrower or wider. |
+| `=` | Puts the usual column widths back. |
 | `j` `k` or arrows | Moves up and down. |
 | `Esc` | Stops a reply or goes back to Chat. |
+| `Ctrl+L` | Draws the screen again. |
 | `q` | Quits. In Chat, use `Ctrl+C`. |
 
-You can also use the mouse. To copy text, drag across it.
+You can also use the mouse. To copy text, drag across it. To change a column width, drag the line between the columns.
 
 ## Models
 
@@ -167,7 +186,6 @@ Then run **Test connection**. To go back to the local model, clear **Proxy URL**
 ![Call graph](assets/11-graph-calls.png)
 ![Import graph](assets/12-graph-imports.png)
 ![Artifacts](assets/14-artifacts.png)
-![Overview](assets/15-overview.png)
 ![Help](assets/17-help.png)
 
 </details>

@@ -1,6 +1,6 @@
 // The Chat tab: what you type, what happened, and how it looks.
 import { fit, wrap, clean, width } from './text.js';
-import { highlight } from './highlight.js';
+import { markdown } from './markdown.js';
 
 export const newChat = () => ({ input: '', log: [], busy: false, scroll: 0, tokens: 0, pasting: false });
 
@@ -74,34 +74,30 @@ function submit(chat, finding) {
   return { send };
 }
 
-function answer(text, w) {
-  const out = [];
-  let fenced = false;
-  for (const line of text.split('\n')) {
-    if (line.trimStart().startsWith('```')) fenced = !fenced;
-    else if (fenced) out.push([['  │ ', 'frame'], ...highlight(clean(line), 'x.js')]);
-    else {
-      const heading = /^#{1,6} /.test(line);
-      const indent = line.match(/^ */)[0].slice(0, 8);
-      for (const t of wrap(line.replace(/^#{1,6} /, '').trim(), w - 2 - indent.length)) out.push([['  ' + indent, ''], [t, heading ? 'brand' : '']]);
-    }
-  }
-  return out;
-}
+// Answers are markdown, drawn formatted and set in from the edge.
+const answer = (text, w) => markdown(text, w - 2).map((line) => [['  ', ''], ...line]);
 
 function transcript(chat, w) {
   if (!chat.log.length) {
     return [[['✻ ', 'brand'], ['Chat with your repository', 'bold']], [], ...wrap(HELP, w).map((t) => [[t, 'dim']])];
   }
   const out = [];
-  for (const { kind, text } of chat.log) {
-    if (kind === 'user') out.push([], ...wrap(text, w - 2).map((t, i) => [[i ? '  ' : '❯ ', 'brand'], [t, 'bold']]), []);
-    else if (kind === 'assistant') out.push(...answer(text, w));
-    else if (kind === 'tool') out.push([['● ', 'green'], [text, 'tealBold']]);
-    else if (kind === 'result') out.push([['  ⎿ ', 'dim'], [text, 'dim']]);
-    else out.push(...wrap(text, w - 2).map((t) => [[kind === 'error' ? '✗ ' : 'ℹ ', kind === 'error' ? 'critical' : 'blue'], [t, kind === 'error' ? 'critical' : 'dim']]));
+  for (const entry of chat.log) {
+    // Each message is laid out once, and again only if its text or the width changes.
+    let last = laid.get(entry);
+    if (!last || last.text !== entry.text || last.w !== w) laid.set(entry, (last = { text: entry.text, w, lines: entryLines(entry, w) }));
+    for (const line of last.lines) out.push(line);
   }
   return out;
+}
+
+const laid = new WeakMap();
+function entryLines({ kind, text }, w) {
+  if (kind === 'user') return [[], ...wrap(text, w - 2).map((t, i) => [[i ? '  ' : '❯ ', 'brand'], [t, 'bold']]), []];
+  if (kind === 'assistant') return answer(text, w);
+  if (kind === 'tool') return [[['● ', 'green'], [text, 'tealBold']]];
+  if (kind === 'result') return [[['  ⎿ ', 'dim'], [text, 'dim']]];
+  return wrap(text, w - 2).map((t) => [[kind === 'error' ? '✗ ' : 'ℹ ', kind === 'error' ? 'critical' : 'blue'], [t, kind === 'error' ? 'critical' : 'dim']]);
 }
 
 import { logoLines } from './logo.js';

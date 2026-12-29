@@ -50,14 +50,23 @@ export function openRepo(dir) {
     return out;
   }
 
+  // The screen reads the open file on every draw, so the last files read are kept until they change.
+  const kept = new Map();
   function readLines(rel) {
     const abs = resolveInside(rel);
     const stat = fs.statSync(abs);
     if (!stat.isFile()) throw new Error('not a file');
     if (stat.size > MAX_BYTES) throw new Error(`file is larger than ${MAX_BYTES} bytes`);
+    const stamp = `${stat.mtimeMs} ${stat.ctimeMs} ${stat.size}`;
+    const known = kept.get(abs);
+    if (known?.stamp === stamp) return known.lines;
     const text = fs.readFileSync(abs, 'utf8');
     if (text.includes('\0')) throw new Error('binary file');
-    return text.split(/\r?\n/);
+    const lines = text.split(/\r?\n/);
+    kept.delete(abs);
+    kept.set(abs, { stamp, lines });
+    if (kept.size > 50) kept.delete(kept.keys().next().value);
+    return lines;
   }
 
   // Plain substring search: a model-written regular expression could hang the process.

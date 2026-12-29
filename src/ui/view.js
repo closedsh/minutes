@@ -8,6 +8,7 @@ import { newGraphs, graphKey, graphColumns, selectNode } from './graph-view.js';
 import { newArtifacts, artifactKey, artifactColumns, allFindings } from './artifacts.js';
 import { newCodeReview, codeKey, codeColumns, codeFinding, selectFile, selectFinding, openFile, visualColumn, focusFor } from './code-review.js';
 import { SETTINGS, DEFAULTS, show, checkValue } from '../project/settings.js';
+import { overviewColumns } from './overview.js';
 import { clean } from './text.js';
 
 export const TABS = ['CHAT', 'THREAT MODEL', 'SECURE CODE REVIEW', 'GRAPHS', 'ARTIFACTS', 'OVERVIEW', 'SETTINGS', 'HELP'];
@@ -45,7 +46,7 @@ export function rows({ threats, findings, reviewed }) {
 }
 
 export function initialState(data) {
-  return { data, tab: CHAT, column: 0, pending: null, chat: newChat(), settings: { ...DEFAULTS }, setting: 0, edit: null, model: 'demo, no model connected', tick: 0, code: newCodeReview(), graphs: newGraphs(), art: newArtifacts(), last: THREATS, tm: newModel() };
+  return { data, tab: CHAT, column: 0, pending: null, chat: newChat(), settings: { ...DEFAULTS }, setting: 0, edit: null, model: 'demo, no model connected', tick: 0, code: newCodeReview(), graphs: newGraphs(), art: newArtifacts(), sizes: {}, last: THREATS, tm: newModel() };
 }
 
 // Moves a choice to its next or previous value, or starts typing into a text setting.
@@ -91,6 +92,10 @@ export function update(state, key) {
   if (key === '?') return go(state, HELP);
   // Esc goes home to Chat; from Chat it goes to the threat model.
   if (key === 'escape') return go(state, state.tab === CHAT ? THREATS : CHAT);
+  if (state.tab === OVERVIEW) {
+    const by = delta || (key === 'pageup' ? -10 : key === 'pagedown' ? 10 : 0);
+    return by ? { ...state, scroll: Math.max(0, (state.scroll ?? 0) + by) } : state;
+  }
   if (state.tab === CODE) return { ...state, ...codeKey(state.data, state.code, key) };
   if (state.tab === GRAPHS) return { ...state, graphs: graphKey(state.data, state.graphs, key) };
   if (state.tab === ARTIFACTS) return { ...state, art: artifactKey(state.data, state.art, key, state.chat.log) };
@@ -111,42 +116,12 @@ export function update(state, key) {
 const heading = (text, style = 'tealBold') => [[text, style]];
 const para = (text, w, style = '') => wrap(text, w).map((t) => [[t, style]]);
 
-const meter = (n, total, w, style) => {
-  const size = Math.max(4, w - 16);
-  const filled = total ? Math.round((n / total) * size) : 0;
-  return [['█'.repeat(filled), style], ['░'.repeat(size - filled), 'dim'], [` ${n}`, 'bold']];
-};
-
-function overview(state, widths) {
-  // The AI review's findings are kept by file, so they are added to those that have a threat or an alert.
-  const reviewed = Object.values(state.data.codeResults ?? {}).flatMap((r) => r.findings).map((finding) => ({ finding, status: finding.decision ?? 'open' }));
-  const found = [...rows(state.data).filter((r) => r.finding), ...reviewed];
-  const real = found.filter((r) => r.status !== 'false_positive');
-  const severity = [heading('BY SEVERITY', 'brand'), [],
-    ...SEVERITIES.flatMap((s) => [[[SHORT[s].padEnd(6), s], ...meter(real.filter((r) => r.finding.severity === s).length, real.length, widths[0], s)], []]),
-    [['false positives are left out', 'dim']]];
-  const stride = [heading('THREATS BY STRIDE', 'brand'), [],
-    ...['Spoofing', 'Tampering', 'Repudiation', 'Information disclosure', 'Denial of service', 'Elevation of privilege'].flatMap((name) => {
-      const n = state.data.threats.filter((t) => t.stride === name).length;
-      return [[[name, n ? 'purple' : 'dim']], meter(n, state.data.threats.length, widths[1], 'purple')];
-    })];
-  const total = state.data.threats.length;
-  const done = state.data.threats.filter((t) => t.id in state.data.reviewed).length;
-  const progress = [heading('PROGRESS', 'brand'), [],
-    [['Threats reviewed', 'dim']], meter(done, total, widths[2], 'teal'), [],
-    [['Findings decided', 'dim']], meter(found.filter((r) => r.status !== 'open').length, found.length, widths[2], 'green'), [],
-    [['● open            ', 'amber'], [String(found.filter((r) => r.status === 'open').length), 'bold']],
-    [['✓ accepted        ', 'green'], [String(found.filter((r) => r.status === 'accepted').length), 'bold']],
-    [['✗ false positive  ', 'dim'], [String(found.filter((r) => r.status === 'false_positive').length), 'bold']]];
-  return [severity, stride, progress];
-}
-
 const KEYS = [['click', 'open a tab, or pick a threat, file or finding'], ['Shift+Tab', 'next tab, from anywhere'], ['1 to 8', 'jump to a tab, outside Chat'],
-  ['Tab ← →', 'switch column'], ['j k ↑ ↓', 'move or scroll the column'], ['wheel', 'move or scroll the column'],
+  ['Tab ← →', 'switch column'], ['< > =', 'narrow, widen or reset the column, or drag the line'], ['j k ↑ ↓', 'move or scroll the column'], ['wheel', 'move or scroll the column'],
   ['THREAT MODEL', '[ ] section, Enter follow, o open code, ⌫ back, e edit, n new, PgUp PgDn scroll'], ['', 's fix status, p copy fix, r review threat, x export plan'],
   ['r', 'review the chosen file (SECURE CODE REVIEW), PgUp PgDn scroll code'], ['a', 'accept the finding'], ['f', 'mark as false positive'], ['u', 'undo your decision'],
   ['GRAPHS', 'v calls, imports or data flow, d depth, e export file, w export all, r rebuild'], ['ARTIFACTS', 't threats, c code, s SARIF, h chat'],
-  ['Esc', 'stop a review, or back to Chat'], ['q', 'quit'],
+  ['Esc', 'stop a review, or back to Chat'], ['Ctrl+L', 'draw the screen again'], ['q', 'quit'],
   ['In Settings', 'j k pick, Enter or ← → change, or click'], ['In Chat', 'Enter send, Esc stop or leave, ↑ ↓ scroll, Ctrl+C quit']];
 
 const HINTS = [
@@ -155,7 +130,7 @@ const HINTS = [
   [['r', 'review'], ['⇧Tab', 'tabs'], ['Tab', 'column'], ['j/k', 'move'], ['a', 'accept'], ['f', 'false+'], ['q', 'quit']],
   [['j/k', 'move'], ['d', 'depth'], ['e', 'export file'], ['w', 'export all'], ['r', 'rebuild'], ['⇧Tab', 'tabs'], ['q', 'quit']],
   [['t c s h', 'make'], ['j/k', 'move'], ['Tab', 'preview'], ['⇧Tab', 'tabs'], ['q', 'quit']],
-  [['⇧Tab', 'next tab'], ['Esc', 'chat'], ['q', 'quit']],
+  [['j/k', 'scroll'], ['⇧Tab', 'next tab'], ['Esc', 'chat'], ['q', 'quit']],
   [['j/k', 'pick'], ['Enter ← →', 'change'], ['⇧Tab', 'next tab'], ['Esc', 'chat'], ['q', 'quit']],
   [['⇧Tab', 'next tab'], ['Esc', 'chat'], ['q', 'quit']],
 ];
@@ -207,24 +182,77 @@ function worstByFile(data) {
 
 function threatHints(state) {
   if (state.tm.form) return [['Enter', 'next / save'], ['↑↓', 'field'], ['Ctrl+S', 'save'], ['Esc', 'cancel']];
-  const own = [[['e', 'edit'], ['n', 'new']], [], [], [['e', 'edit'], ['n', 'new']], [['e', 'edit'], ['n', 'new']],
+  const own = [[['e', 'edit'], ['n', 'new']], [], [], [['e', 'edit'], ['n', 'new']], [['e', 'edit'], ['n', 'new']], [],
     [['s', 'status'], ['p', 'copy'], ['r', state.local ? 'rescan' : 'review'], ['x', 'plan']]][state.tm.section];
   if (state.tm.section === 0) return [['[ ]', 'section'], ['j/k', 'move'], ['Tab', 'column'], ['o', 'code'], ['r', state.local ? 'rescan' : 'review'], ['⌫', 'back']];
   return [['[ ]', 'section'], ['j/k', 'move'], ['o', 'code'], ['Tab', 'column'], ['Enter', 'follow'], ['⌫', 'back'], ...own];
 }
 
+// The narrowest a column can be made. Below NARROW columns only one is shown, so none can be resized.
+const MIN_COLUMN = 20;
+const NARROW = 100;
+const within = (n, low, high) => Math.max(low, Math.min(high, n));
+const columnTabs = [THREATS, CODE, GRAPHS, ARTIFACTS, OVERVIEW];
+
+// The widths of the columns on this tab: the usual ones, unless you have changed them.
+export function columnsOf(state, cols) {
+  const inner = cols - 4;
+  const [left, right] = state.sizes?.[state.tab] ?? [null, null];
+  if (state.tab === ARTIFACTS) {
+    const first = left === null ? Math.max(28, Math.floor(inner * 0.24)) + 8 : within(Math.round(left * inner), MIN_COLUMN, cols - 3 - MIN_COLUMN);
+    return [first, cols - 3 - first];
+  }
+  let a = left === null ? Math.max(28, Math.floor(inner * 0.24)) : within(Math.round(left * inner), MIN_COLUMN, inner - 2 * MIN_COLUMN);
+  const c = right === null ? Math.max(32, Math.floor(inner * 0.3)) : within(Math.round(right * inner), MIN_COLUMN, inner - 2 * MIN_COLUMN);
+  a = Math.min(a, inner - c - MIN_COLUMN);
+  return [a, inner - a - c, c];
+}
+
+// Sets the width of the first column (side 0) or the last (side 1).
+function setColumn(state, side, width, cols) {
+  const inner = cols - 4;
+  const now = columnsOf(state, cols);
+  const other = state.tab === ARTIFACTS ? 0 : now[side ? 0 : 2];
+  const size = [...(state.sizes[state.tab] ?? [null, null])];
+  size[side] = within(width, MIN_COLUMN, state.tab === ARTIFACTS ? cols - 3 - MIN_COLUMN : inner - other - MIN_COLUMN) / inner;
+  return { ...state, sizes: { ...state.sizes, [state.tab]: size } };
+}
+
+// The divider at a cell, if there is one there: 0 after the first column, 1 before the last.
+export function dividerAt(state, { x, y }, cols, rowCount) {
+  if (cols < NARROW || rowCount < MIN_ROWS || !columnTabs.includes(state.tab)) return null;
+  let right = 0;
+  return frame(state, cols, rowCount)[y - 1]?.find(([t]) => (right += width(t)) >= x)?.[2]?.divider ?? null;
+}
+
+// The state with a divider dragged to the screen column x.
+export const dragDivider = (state, divider, x, cols) => setColumn(state, divider, divider ? cols - x - 1 : x - 2, cols);
+
+// < and > make the chosen column narrower or wider, = puts the usual widths back.
+export function sizeKey(state, ch, cols) {
+  if (cols < NARROW || !columnTabs.includes(state.tab)) return state;
+  if (ch === '=') {
+    const { [state.tab]: _, ...sizes } = state.sizes;
+    return { ...state, sizes };
+  }
+  const by = ch === '>' ? 4 : -4;
+  const now = columnsOf(state, cols);
+  const column = state.tab === CODE ? visualColumn(state.code.column) : PANEL[state.tab] ? state[PANEL[state.tab]].column : 0;
+  // The middle column grows by taking from the last one.
+  if (column === 0) return setColumn(state, 0, now[0] + by, cols);
+  if (state.tab === ARTIFACTS) return setColumn(state, 0, now[0] - by, cols);
+  return setColumn(state, 1, now[2] + (column === 1 ? -by : by), cols);
+}
+
 // The whole screen as span lines, before colors.
 export function frame(state, cols, rowCount) {
   const w = cols - 2;
-  const narrow = cols < 100;
-  const inner = cols - 4;
-  const side = Math.max(28, Math.floor(inner * 0.24));
-  const right = Math.max(32, Math.floor(inner * 0.3));
-  const three = narrow ? [w, w, w] : [side, inner - side - right, right];
+  const narrow = cols < NARROW;
+  const three = narrow ? [w, w, w] : columnsOf({ ...state, tab: state.tab === ARTIFACTS ? THREATS : state.tab }, cols);
   const column = state.tab === CODE ? visualColumn(state.code.column) : PANEL[state.tab] ? state[PANEL[state.tab]].column : state.column;
   const shown = [CHAT, PREFS, HELP].includes(state.tab) ? [0] : narrow ? [state.tab === OVERVIEW ? 0 : column] : [0, 1, 2];
   if (state.tab === ARTIFACTS && !narrow) shown.pop();
-  const widths = [CHAT, PREFS, HELP].includes(state.tab) ? [w] : state.tab === ARTIFACTS && !narrow ? [side + 8, w - side - 9] : shown.map((c) => three[c]);
+  const widths = [CHAT, PREFS, HELP].includes(state.tab) ? [w] : state.tab === ARTIFACTS && !narrow ? columnsOf(state, cols) : shown.map((c) => three[c]);
 
   const height = rowCount - (state.tab === THREATS ? 14 : [CODE, GRAPHS, ARTIFACTS].includes(state.tab) ? 9 : 8);
   const list = rows(state.data);
@@ -245,13 +273,18 @@ export function frame(state, cols, rowCount) {
   } else if (state.tab === HELP) {
     blocks = [[heading('KEYS', 'brand'), [], ...KEYS.map(([k, d]) => [[`  ${k.padEnd(13)}`, 'tealBold'], [d]])]];
   } else if (state.tab === OVERVIEW) {
-    const all = overview(state, three.map((n) => n - 2));
-    blocks = narrow ? [all.flatMap((b) => [...b, []])] : all;
+    const all = overviewColumns(state.data, narrow ? [w, w, w] : three);
+    const columns = narrow ? [all.flatMap((b) => [...b, []])] : all;
+    // All columns scroll together; only the layout knows how far there is to go.
+    state.scroll = Math.min(state.scroll ?? 0, Math.max(0, Math.max(...columns.map((b) => b.length)) - height));
+    blocks = columns.map((b) => b.slice(state.scroll));
   }
 
   const rule = (l, m, r) => [[l + widths.map((n) => '─'.repeat(n)).join(m) + r, 'frame']];
   const bar = ['│', 'frame'];
   const full = (spans) => [bar, ...fit(spans, w), bar];
+  // A line between two columns can be dragged.
+  const after = (c) => (c < shown.length - 1 ? ['│', 'frame', { divider: c }] : bar);
 
   // A full-width line with a joint wherever a section divider meets it.
   const divider = (joint) => [['├' + Array.from({ length: w }, (_, i) => (code.seps.includes(i) ? joint : '─')).join('') + '┤', 'frame']];
@@ -264,7 +297,7 @@ export function frame(state, cols, rowCount) {
   });
   const tabs = tabLabels(w).flatMap((label, i) => [[label, i === state.tab ? 'bar' : 'dim', { tab: i }], [' ', '']]);
   const names = code?.titles ?? null;
-  const titles = names && [bar, ...shown.flatMap((c, i) => [...fit([[` ${names[c]} `, c === column ? 'bar' : 'tealBold', { column: c }]], widths[i]), bar])];
+  const titles = names && [bar, ...shown.flatMap((c, i) => [...fit([[` ${names[c]} `, c === column ? 'bar' : 'tealBold', { column: c }]], widths[i]), after(i)])];
 
   const out = [
     [['╭' + '─'.repeat(w) + '╮', 'frame']],
@@ -278,7 +311,7 @@ export function frame(state, cols, rowCount) {
   if (titles) out.push(titles);
   if (titles && code?.bar) out.push(rule('├', '┼', '┤'));
   for (let i = 0; i < height; i++) {
-    out.push([bar, ...shown.flatMap((_, c) => [...fit([[' ', ''], ...(blocks[c][i] ?? [])], widths[c]), bar])]);
+    out.push([bar, ...shown.flatMap((_, c) => [...fit([[' ', ''], ...(blocks[c][i] ?? [])], widths[c]), after(c)])]);
   }
   out.push(rule('├', '┴', '┤'),
     full(spread((state.flash ? [['✓', state.flash]] : state.edit ? [['Enter', 'save'], ['Esc', 'cancel'], ['Ctrl+U', 'clear']] : state.tab === THREATS ? threatHints(state) : state.local && state.tab === CODE ? [['r', 'rescan'], ...HINTS[CODE].slice(1)] : HINTS[state.tab])
@@ -290,9 +323,19 @@ export function frame(state, cols, rowCount) {
 // 950, 8.2k, 1.3M
 export const short = (n) => (n < 1000 ? `${n}` : n < 1e6 ? `${+(n / 1000).toFixed(1)}k` : `${+(n / 1e6).toFixed(1)}M`);
 
-// The whole screen as one write. Each line is cleared before it is written, never after: once a line has
+// The screen as one write. Each line is cleared before it is written, never after: once a line has
 // filled the last column, some terminals apply "clear to the end" to that column and wipe the right border.
-export const redraw = (lines, rows) => `\x1b[?2026h\x1b[H${lines.map((l) => `\x1b[K${l}`).join('\r\n')}${lines.length < rows ? '\r\n\x1b[J' : ''}\x1b[?2026l`;
+// Given the lines already on the screen, only those that differ are written.
+export function redraw(lines, rows, before) {
+  const clearBelow = lines.length < rows;
+  let body;
+  if (!before) body = `\x1b[H${lines.map((l) => `\x1b[K${l}`).join('\r\n')}${clearBelow ? '\r\n\x1b[J' : ''}`;
+  else {
+    body = lines.map((l, i) => (l === before[i] ? '' : `\x1b[${i + 1};1H\x1b[K${l}`)).join('');
+    if (before.length > lines.length && clearBelow) body += `\x1b[${lines.length + 1};1H\x1b[J`;
+  }
+  return body && `\x1b[?2026h${body}\x1b[?2026l`;
+}
 
 export function render(state, cols, rowCount, { color = false } = {}) {
   if (cols < MIN_COLS || rowCount < MIN_ROWS) return [`Too small: need ${MIN_COLS}x${MIN_ROWS}. q quits.`.slice(0, cols)];
@@ -318,7 +361,8 @@ export function click(state, { x, y }, cols, rowCount) {
   if (state.edit) state = { ...state, edit: null };
   if (state.tm.form) return state;
   if ('tab' in target) return go(state, target.tab);
-  if ('file' in target) return { ...state, code: { ...selectFile(state.data, state.code, target.file), column: 0 } };
+  // The keys stay with the list you clicked in: column 1 is the files.
+  if ('file' in target) return { ...state, code: { ...selectFile(state.data, state.code, target.file), column: 1 } };
   if ('node' in target) return { ...state, graphs: { ...selectNode(state.graphs, state.graphs.files.indexOf(target.node)), column: state.graphs.column } };
   if ('artifact' in target) return { ...state, art: { ...state.art, file: target.artifact, scroll: 0, column: 0 } };
   if ('finding' in target) return { ...state, code: selectFinding(state.data, state.code, target.finding) };

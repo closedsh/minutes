@@ -1,5 +1,5 @@
 // The GRAPHS tab. No terminal access here.
-import { wrap } from './text.js';
+import { wrap, inView } from './text.js';
 import { mermaid } from '../analysis/graph.js';
 import { INSTALL } from '../analysis/knowledge.js';
 
@@ -115,7 +115,7 @@ export function graphColumns(data, graphs, widths, height) {
   const flagged = data.flaggedFiles?.() ?? new Map();
   const style = (f) => (flagged.has(f) ? ['▲ ', flagged.get(f)] : ['', 'teal']);
 
-  const top = Math.max(0, Math.min(graphs.file - Math.floor(height / 2), files.length - height));
+  const top = (graphs.top = inView(graphs.top, graphs.file, graphs.file + 1, height, files.length));
   const left = files.slice(top, top + height).map((name, n) => {
     const i = top + n;
     const node = graph.nodes.get(name);
