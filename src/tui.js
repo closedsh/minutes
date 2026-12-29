@@ -146,8 +146,8 @@ export function runTui(data, { onChange = () => {}, onCodeChange = () => {}, onM
             else log(`${e.kept ? '✓ kept' : '✗ dropped'} line ${e.line}: ${e.title}`, 'result');
           },
         });
-        log(stats.files ? `Scan finished. CodeQL alerts: ${stats.alerts}. Threats: ${stats.threats}.` : 'No JavaScript, TypeScript or Python files to scan.');
-        if (!stats.analysed.length) log('CodeQL did not run, so there is no code review. Turn it on in SETTINGS and check it is installed.', 'error');
+        log(stats.files ? `Scan finished. CodeQL alerts: ${stats.alerts}. Model review: ${stats.review.kept} of ${stats.review.proposed} passed its second check. Threats: ${stats.threats}.${stats.left ? ` ${stats.left} file(s) wait for the next scan.` : ''}` : 'No source files to scan.');
+        if (!stats.analysed.length) log('CodeQL did not run, so the review is the model’s alone. Turn it on in SETTINGS and check it is installed.', 'error');
         if (scanner.memory) {
           const { reused, asked } = scanner.memory.counts;
           const { change } = stats;

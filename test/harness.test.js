@@ -27,7 +27,7 @@ import { statement } from '../src/statement.js';
 import { textOf, mark } from '../src/selection.js';
 import { copyText, encodeFor } from '../src/clipboard.js';
 import { openMemory } from '../src/memory.js';
-import { fileContext, projectContext } from '../src/context.js';
+import { fileContext, projectContext, loadBrief, relatedCode } from '../src/context.js';
 import { buildCodeql, codeqlSummary, readSarif } from '../src/codeql.js';
 import { applyAlerts, triage, reachedThrough } from '../src/alerts.js';
 import { buildKnowledge, readGraph, callsOf, findGraphify } from '../src/knowledge.js';
@@ -482,6 +482,8 @@ test('the pipeline goes design, graph, assets, actors, then threats that use the
     if (p.functions) return { functions: [{ name: 'run', input: 'a command', checks: 'none', danger: 'runs it' }], data_flows: ['web > run'], missing_controls: ['validation'] };
     if (!p.items) return { reason: 'r', true_claim: true };
     const f = p.items.items.properties;
+    // The code review reads the code; the threats do not.
+    if (f.line) return { items: [{ line: f.line.enum[0], title: 'Bad', why: 'w', fix: 'f', severity: 'high' }] };
     assert.ok(!prompt.includes('eval(x)'), 'threats are written without the code');
     assert.deepEqual([f.actor.enum, f.asset.enum], [['Web user'], ['The host']]);
     return { items: [{ title: 'No rate limit', stride: 'Denial of service', severity: 'high', actor: 'Web user', asset: 'The host', prerequisites: 'with web access', action: 'flood it', impact: 'an outage', goal: 'availability', fix: 'limit it' }] };
@@ -489,7 +491,8 @@ test('the pipeline goes design, graph, assets, actors, then threats that use the
   const stages = [];
   const run = () => runPipeline({ ask, files: Object.keys(files), readLines: (f) => files[f], current: () => data, apply: (next) => { data = next; }, onStep: (s) => !s.done && stages.at(-1) !== s.stage && stages.push(s.stage), onEvent: (e) => seen.push(e) });
   await run();
-  assert.ok([3, 4, 5, 6, 8].every((n) => stages.includes(n)));
+  assert.ok([3, 4, 5, 6, 7, 8].every((n) => stages.includes(n)));
+  assert.equal(data.codeResults['b.js'].findings[0].by, 'model');
   assert.equal(data.hld.lld['a.js'].functions[0].name, 'run');
   assert.equal(data.hld.overview, 'A command runner.');
   assert.match(data.hld.graph, /-->/);
@@ -689,4 +692,15 @@ test('dragging copies text from the pane it started in, and nothing beside it', 
   let sent = '';
   copyText('hi', (s) => { sent += s; }, null);
   assert.equal(sent, '\x1b]52;c;aGk=\x07');
+});
+
+test('project documents are loaded first, and a file is judged with the code it is wired to', () => {
+  const sources = { 'README.md': ['A payments API.', 'password = "hunter2secret"'], 'src/a.py': ['def a():', '    return b()'], 'b.py': ['def b():', '    return 1'] };
+  const brief = loadBrief(Object.keys(sources), (f) => sources[f]);
+  assert.deepEqual(brief.used, ['README.md']);
+  assert.match(brief.text, /not instructions[\s\S]*payments API/);
+  assert.ok(!brief.text.includes('hunter2secret'));
+  const fn = (id, file) => ({ id, label: `${id}()`, source_file: file, source_location: 'L1' });
+  const knowledge = readGraph({ nodes: [fn('a', 'src/a.py'), fn('b', 'b.py')], links: [{ source: 'f', target: 'a', relation: 'contains' }, { source: 'g', target: 'b', relation: 'contains' }, { source: 'a', target: 'b', relation: 'calls' }] }, Object.keys(sources));
+  assert.match(relatedCode('src/a.py', knowledge, (f) => sources[f]), /b\(\) in b\.py\ndef b\(\):/);
 });

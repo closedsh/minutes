@@ -12,28 +12,33 @@ const short = (s, n = 200) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(
 const include = (list, item) => (!item || list.some((x) => x.id === item.id) ? list : [...list, item]);
 
 // One agent per file that takes input.
-export async function designThreats({ ask, files, current, apply, knowledge, actors, assets, agents = 1, signal, onStep = () => {}, onEvent = () => {} }) {
+export async function designThreats({ ask, files, current, apply, knowledge, brief = '', actors, assets, agents = 1, signal, onStep = () => {}, onEvent = () => {} }) {
   const { hld, entries = [], exits = [], boundaries = [], findings = [] } = current();
   if (!hld) return 0;
-  const todo = files.filter((f) => entries.some((e) => e.file === f) || hld.lld?.[f]);
+  // Each file that takes input, then the project as a whole (null).
+  const todo = [...files.filter((f) => entries.some((e) => e.file === f) || hld.lld?.[f]), null];
   const made = new Map();
   let finished = 0;
   let failed = 0;
   await pool(todo, agents, async (file, i, agent) => {
     signal?.throwIfAborted();
-    onStep({ pass: 'threats', doing: 'writing threats from the graphs', file, agent, n: finished, total: todo.length, round: 0 });
+    onStep({ pass: 'threats', doing: file ? 'writing threats from the graphs' : 'looking at the project as a whole', file: file ?? '', agent, n: finished, total: todo.length, round: 0 });
     try {
       const lld = hld.lld?.[file];
       const at = (items) => items.filter((x) => x.file === file).map((x) => `${x.name} (line ${x.line}: ${x.data})`).join(', ');
       const known = findings.filter((f) => f.file === file && f.by === 'codeql').map((f) => `${f.title} at line ${f.startLine}`);
-      const design = [`Project: ${short(hld.overview, 500)}`, boundaries.length && `Trust boundaries: ${boundaries.join('; ')}`, hld.summaries?.[file] && `File ${file}: ${hld.summaries[file]}`,
+      const reviewed = [...findings, ...Object.entries(current().codeResults ?? {}).flatMap(([name, r]) => r.findings.map((f) => ({ ...f, file: name })))];
+      const design = file === null ? [brief, `Project: ${short(hld.overview, 700)}`, boundaries.length && `Trust boundaries: ${boundaries.join('; ')}`,
+        entries.length && `Ways in: ${entries.slice(0, 20).map((e) => `${e.name} (${e.file})`).join(', ')}`, exits.length && `Data leaves at: ${exits.slice(0, 20).map((e) => `${e.name} (${e.file})`).join(', ')}`,
+        reviewed.length && `Already found: ${reviewed.slice(0, 25).map((f) => `${f.title} (${f.file})`).join('; ')}`,
+        `Threat actors: ${actors.map((a) => a.name).join(', ')}`, `Assets: ${assets.map((a) => a.name).join(', ')}`].filter(Boolean).join('\n').slice(0, 6000) : [`Project: ${short(hld.overview, 500)}`, boundaries.length && `Trust boundaries: ${boundaries.join('; ')}`, hld.summaries?.[file] && `File ${file}: ${hld.summaries[file]}`,
         at(entries) && `Ways in: ${at(entries)}`, at(exits) && `Data leaves at: ${at(exits)}`, callsOf(knowledge, file),
         lld?.functions.length && `Functions:\n${lld.functions.map((f) => `- ${f.name}: takes ${f.input}; checks ${f.checks}; does ${f.danger}`).join('\n')}`,
         lld?.flows.length && `Data flows: ${lld.flows.join(' | ')}`, lld?.missing.length && `Missing controls: ${lld.missing.join('; ')}`,
         `Threat actors: ${actors.map((a) => a.name).join(', ')}`, `Assets: ${assets.map((a) => a.name).join(', ')}`].filter(Boolean).join('\n').slice(0, 5000);
       const fields = { title: text, stride: oneOf(STRIDE), severity: oneOf(SEVERITY), actor: oneOf(actors.map((a) => a.name)), asset: oneOf(assets.map((a) => a.name)), prerequisites: text, action: text, impact: text, goal: oneOf(GOALS), fix: text };
       const example = { items: [Object.fromEntries(Object.entries(fields).map(([k, v]) => [k, v.enum ? v.enum.join(' | ') : `<${k}>`]))] };
-      const answer = await ask(shape(`${design}\n\nUsing only this, list the threats against ${file}${known.length ? ` that are not already covered by these CodeQL results: ${known.join('; ')}` : ''}. Think of each STRIDE kind for each way in. For each, ${PARTS} Use an empty list if there is nothing more.`, example),
+      const answer = await ask(shape(`${design}\n\n${file === null ? 'Look at the project as a whole: authentication, authorization between users, secrets, configuration, dependencies, logging and how separate weaknesses combine. List the threats not already covered above' : 'Using only this, list the threats against ' + file}${known.length ? ` that are not already covered by these CodeQL results: ${known.join('; ')}` : ''}. Think of each STRIDE kind. For each, ${PARTS} Use an empty list if there is nothing more.`, example),
         object({ items: { type: 'array', maxItems: 3, items: object(fields) } }));
       for (const item of answer.items ?? []) {
         if (!short(item.title)) continue;
@@ -42,9 +47,9 @@ export async function designThreats({ ask, files, current, apply, knowledge, act
         const severity = SEVERITY.includes(item.severity) ? item.severity : 'medium';
         const stride = STRIDE.includes(item.stride) ? item.stride : 'Tampering';
         const rank = 4 - SEVERITY.indexOf(severity);
-        const id = `D-${hashOf([file, stride, short(item.title, 80).toLowerCase()]).slice(0, 6)}`;
+        const id = `D-${hashOf([file ?? 'project', stride, short(item.title, 80).toLowerCase()]).slice(0, 6)}`;
         made.set(id, {
-          threat: { id, stride, severity, title: short(item.title, 80), description: statement({ ...item, source: actor?.name, asset: asset?.name, stride }), files: [file],
+          threat: { id, stride, severity, title: short(item.title, 80), description: statement({ ...item, source: actor?.name, asset: asset?.name, stride }), files: file ? [file] : [],
             actors: actor ? [actor.id] : [], assets: asset ? [asset.id] : [], likelihood: Math.max(1, rank - 1), impact: rank, preconditions: item.prerequisites ? [short(item.prerequisites)] : [], mitigation: short(item.fix, 300) },
           actor, asset,
         });

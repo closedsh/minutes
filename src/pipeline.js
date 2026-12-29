@@ -4,11 +4,11 @@ import { buildGraph, mermaid, isSource } from './graph.js';
 import { callsOf } from './knowledge.js';
 import { applyAlerts, triage, reachedThrough } from './alerts.js';
 import { designThreats } from './threats.js';
-import { fileContext } from './context.js';
+import { fileContext, loadBrief, relatedCode } from './context.js';
 import { redact } from './redact.js';
 import { pool } from './pool.js';
 import { hashOf } from './code-review.js';
-import { shape, object, oneOf, text, ACTORS, ASSETS } from './llm-scan.js';
+import { llmScan, REVIEWABLE, shape, object, oneOf, text, ACTORS, ASSETS } from './llm-scan.js';
 
 export const STEPS = ['code graphs', 'CodeQL', 'design (HLD)', 'assets', 'threat actors', 'detailed design (LLD)', 'code review', 'threats'];
 const MAX_LLD = 20;
@@ -29,7 +29,7 @@ async function request(ask, prompt, schema, example) {
   }
 }
 
-async function design({ ask, files, readLines, onStep, onEvent, signal, agents, graph, wiring, knowledge }) {
+async function design({ ask, files, readLines, onStep, onEvent, signal, agents, graph, wiring, knowledge, brief }) {
   const step = (n, doing, extra = {}) => { signal?.throwIfAborted(); onStep({ stage: n, pass: STEPS[n - 1], doing, n: 0, total: 0, file: '', round: 0, ...extra }); };
 
   // 1. What each file does, then how they fit together.
@@ -62,14 +62,14 @@ async function design({ ask, files, readLines, onStep, onEvent, signal, agents, 
   step(3, 'writing the high level design');
   const summary = notes.map((n) => `- ${n.file}: ${n.purpose} Input: ${n.inputs}. Data: ${n.data}.`).join('\n').slice(0, 14_000);
   const names = notes.map((n) => n.file);
-  const hld = await request(ask, `These are the files of one project:\n${summary}\n${wiring ? `\nCalls between files: ${wiring}\n` : ''}\nAs a security architect, write its high level design for a threat model: what it is for, its components, every way outside input gets in, where data is kept, what it calls, and each trust boundary as "less trusted > more trusted". Use only what is shown here.`,
+  const hld = await request(ask, `${brief ? `${brief}\n\n` : ''}These are the files of one project:\n${summary}\n${wiring ? `\nCalls between files: ${wiring}\n` : ''}\nAs a security architect, write its high level design for a threat model: what it is for, its components, every way outside input gets in, where data is kept, what it calls, and each trust boundary as "less trusted > more trusted". Use only what is shown here.`,
     object({ overview: text, components: list(object({ name: text, role: text, files: list(oneOf(names), 10) })), entry_points: list(text), data_stores: list(text), external_services: list(text), trust_boundaries: list(text, 6) }),
     { overview: '<two or three sentences>', components: [{ name: '<name>', role: '<what it does>', files: ['<file>'] }], entry_points: ['<how input gets in>'], data_stores: ['<where data is kept>'], external_services: ['<what it calls>'], trust_boundaries: ['<untrusted> > <trusted>'] });
   onEvent({ type: 'step', text: `Design: ${short(hld.overview, 300)}` });
 
   const links = [...graph.nodes].flatMap(([file, node]) => node.imports.map((to) => `${file} -> ${to}`));
 
-  const about = [`Overview: ${short(hld.overview, 600)}`, `Entry points: ${(hld.entry_points ?? []).map((e) => short(e, 80)).join('; ')}`,
+  const about = [brief && brief.slice(0, 900), `Overview: ${short(hld.overview, 600)}`, `Entry points: ${(hld.entry_points ?? []).map((e) => short(e, 80)).join('; ')}`,
     `Data stores: ${(hld.data_stores ?? []).map((e) => short(e, 80)).join('; ')}`, `Links between files: ${links.slice(0, 40).join(', ') || 'none'}`,
     wiring && `Calls between files: ${wiring}`].filter(Boolean).join('\n');
 
@@ -162,10 +162,10 @@ function dropPatternResults(data) {
   return { ...data, findings, threats, actors: data.actors.filter(keep), assets: data.assets.filter(keep) };
 }
 
-// Earlier versions let the model raise findings by reading code, and tested threats. Those results
-// go, except ones you acted on: the review is now CodeQL's, and threats come from the graphs.
+// Earlier versions tested threats and made them from single lines. Those results go, except ones
+// you acted on.
 function dropModelResults(data) {
-  const old = (f) => (f.by === 'model' || f.by === 'test') && !f.decision && (f.fixStatus ?? 'todo') === 'todo';
+  const old = (f) => f.by === 'test' && !f.decision && (f.fixStatus ?? 'todo') === 'todo';
   const kept = data.findings.filter((f) => !old(f));
   const codeResults = Object.fromEntries(Object.entries(data.codeResults ?? {}).map(([file, r]) => [file, r.findings.some(old) ? { ...r, findings: r.findings.filter((f) => !old(f)) } : r]));
   const threats = data.threats.filter((t) => !t.id.startsWith('M-') || kept.some((f) => f.threatId === t.id));
@@ -180,9 +180,15 @@ export async function runPipeline({ ask, files, readLines, current, apply, onSte
 
   // Files that already have findings come first, in case there are too many for one run.
   const flagged = new Set(current().findings.map((f) => f.file));
+  // Loaded before anything is asked: what the project says it is, and what you decided before.
+  const brief = loadBrief(files, readLines);
+  const decisions = memory?.decisions() ?? [];
+  const remembered = decisions.length ? `\nThe user has decided before: ${decisions.slice(-8).map((d) => `"${d.title}" in ${d.file}: ${d.decision.replace('_', ' ')}`).join('; ')}.` : '';
+  onEvent({ type: 'step', text: `Context loaded: ${brief.used.join(', ') || 'no project documents found'}; ${decisions.length} earlier decision(s)${memory?.lastScan() ? `; last scan ${memory.lastScan().at.slice(0, 10)}` : ''}.` });
+
   const source = files.filter(isSource).sort((a, b) => flagged.has(b) - flagged.has(a));
   const picked = source.slice(0, MAX_FILES);
-  const stamp = `${model}:v6:${hashOf([...picked].sort().map((file) => { try { return `${file} ${hashOf(readLines(file))}`; } catch { return file; } }))}`;
+  const stamp = `${model}:v7:${hashOf([brief.text])}:${hashOf([...picked].sort().map((file) => { try { return `${file} ${hashOf(readLines(file))}`; } catch { return file; } }))}`;
 
   const redesign = picked.length && (force || current().hld?.stamp !== stamp);
   const step = (stage, doing) => { signal?.throwIfAborted(); onStep({ stage, pass: STEPS[stage - 1], doing, n: 0, total: 0, file: '', round: 0 }); };
@@ -229,7 +235,7 @@ export async function runPipeline({ ask, files, readLines, current, apply, onSte
   const calls = picked.map((f) => callsOf(knowledge, f, 4)).filter(Boolean).join('. ').slice(0, 2500);
 
   if (redesign) {
-    const made = await design({ ask, files: picked, readLines, onStep, onEvent, signal, agents, graph, wiring: calls, knowledge });
+    const made = await design({ ask, files: picked, readLines, onStep, onEvent, signal, agents, graph, wiring: calls, knowledge, brief: `${brief.text}${remembered}` });
     made.hld.stamp = stamp;
     apply(install(current(), made));
   }
@@ -246,12 +252,18 @@ export async function runPipeline({ ask, files, readLines, current, apply, onSte
   if (analysed.languages.length) apply(applyAlerts(current(), analysed, readLines, actors, assets));
   const reach = (f) => reachedThrough(knowledge, f.file, f.startLine);
   const checked = await triage({ ask, current, apply, actors, assets, context, reach, agents, signal, onStep: staged(7), onEvent });
+  // Then the model reads the code itself, with the related code from other files.
+  const review = await llmScan({
+    ask, files: files.filter((f) => REVIEWABLE.test(f)), readLines, current, apply, force, signal, agents, model: `${model}+review1`,
+    context: (file) => [brief.text.slice(0, 700), context(file), relatedCode(file, knowledge, readLines)].filter(Boolean).join('\n\n'),
+    onStep: staged(7), onEvent,
+  });
   // 8. Threats CodeQL has no query for, from the knowledge graph and the design.
-  if (redesign || !current().threats.some((t) => t.id.startsWith('D-'))) await designThreats({ ask, files: picked, current, apply, knowledge, actors, assets, agents, signal, onStep: staged(8), onEvent });
+  if (redesign || !current().threats.some((t) => t.id.startsWith('D-'))) await designThreats({ ask, files: picked, current, apply, knowledge, brief: `${brief.text}${remembered}`, actors, assets, agents, signal, onStep: staged(8), onEvent });
   let change = null;
   if (memory) {
     apply(memory.recall(current()));
     change = memory.compare(current());
   }
-  return { change, files: picked.length, alerts: analysed.alerts.length, checked, threats: current().threats.length, analysed: analysed.languages };
+  return { change, review: review.review, left: review.left, files: Math.max(picked.length, review.files), alerts: analysed.alerts.length, checked, threats: current().threats.length, analysed: analysed.languages };
 }

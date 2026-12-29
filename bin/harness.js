@@ -48,8 +48,8 @@ async function main() {
     const save = () => { persistModel(latest); persist(latest); persistCode(latest); };
     const stats = await runPipeline({ ask: (prompt, schema) => ask(prompt, schema, undefined, undefined, prefs), model: idOf(prefs), agents: agentsOf(prefs), knowledge: buildKnowledge, memory: openMemory(repo.root), codeql: prefs.codeql ? (files, readLines, options) => analyzeCodeql(repo.root, files, readLines, options) : undefined, files: repo.list(), readLines: repo.readLines, current: () => latest, apply: (next) => { latest = next; save(); }, onStep: (s) => s.done || console.error(clean(`  step ${s.stage}/8 ${s.pass} ${s.agent ? `[agent ${s.agent}] ${s.file} ` : ''}· ${s.doing}`)), onEvent: (e) => e.type === 'step' && console.error(clean(e.text)) });
     writeReports(latest);
-    console.log(`${stats.files} file(s). CodeQL alerts ${stats.alerts}, threats ${stats.threats}. Reports are in .harness/artifacts.`);
-    if (!stats.analysed.length) console.log('CodeQL did not run, so there is no code review.');
+    console.log(`${stats.files} file(s). CodeQL alerts ${stats.alerts}, model review ${stats.review.kept}/${stats.review.proposed}, threats ${stats.threats}. Reports are in .harness/artifacts.`);
+    if (!stats.analysed.length) console.log('CodeQL did not run, so the review is the model’s alone.');
     return;
   }
 
