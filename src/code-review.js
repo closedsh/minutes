@@ -1,5 +1,5 @@
 // The SECURE CODE REVIEW tab: findings, then files and code, then details. No terminal access here.
-import { redact } from './rules.js';
+import { redact } from './redact.js';
 import { createHash } from 'node:crypto';
 import { fit, wrap } from './text.js';
 import { highlight } from './highlight.js';
@@ -162,7 +162,7 @@ export function codeColumns(data, code, widths, height, tick) {
   if (f) {
     const [label, style] = STATUS[f.decision ?? 'open'];
     para(f.title, 'bold');
-    right.push([[` ${f.severity.toUpperCase()} `, `${f.severity}Bar`], [f.threat ? ` threat ${f.threat}${f.by === 'model' ? ' · by model' : f.rule ? ' · by rule' : ''}` : ' file review', 'purple']]);
+    right.push([[` ${f.severity.toUpperCase()} `, `${f.severity}Bar`], [f.threat ? ` threat ${f.threat}${f.by === 'model' ? ' · by model' : ''}` : ' file review', 'purple']]);
     para(`${file} lines ${f.startLine}-${f.endLine}`, 'blue');
     right.push([[label, style], ['  ·  from reading code, not tested', 'dim']]);
     head('WHY IT MATTERS');
@@ -172,7 +172,7 @@ export function codeColumns(data, code, widths, height, tick) {
       f.flow.forEach((step, i) => para(`${i ? '↓ ' : '● '}${step}`, i === f.flow.length - 1 ? 'critical' : 'amber'));
     }
     if (f.note) {
-      head('QWEN NOTE (may be wrong)', 'purple');
+      head('WHY THE MODEL KEPT IT (may be wrong)', 'purple');
       para(f.note);
     }
     head('EVIDENCE', 'high');

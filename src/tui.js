@@ -5,7 +5,6 @@ import { mergeReview } from './merge.js';
 import { remediationPlan } from './artifacts.js';
 import { hashOf } from './code-review.js';
 import { chatKey, chatEvent } from './chat-view.js';
-import { scan, needingNotes } from './scan.js';
 import { runPipeline, STEPS } from './pipeline.js';
 import { writeReports } from './artifacts.js';
 import { newCodeReview } from './code-review.js';
@@ -13,7 +12,7 @@ import { newGraphs } from './graph-view.js';
 import { createMouse, MOUSE_ON, MOUSE_OFF } from './mouse.js';
 import { loadSettings, saveSetting, modelOf, SETTINGS } from './settings.js';
 
-export function runTui(data, { onChange = () => {}, onCodeChange = () => {}, onModelChange = () => {}, reviewer, threatReviewer, chat, model, session, modelName, scanner, onData = () => {} } = {}) {
+export function runTui(data, { onChange = () => {}, onCodeChange = () => {}, onModelChange = () => {}, reviewer, threatReviewer, chat, model, session, modelName, scanner, testModel, onData = () => {} } = {}) {
   const { stdin, stdout } = process;
   if (!stdin.isTTY || !stdout.isTTY) throw new Error('the screen needs an interactive terminal');
   const mouse = createMouse();
@@ -21,7 +20,8 @@ export function runTui(data, { onChange = () => {}, onCodeChange = () => {}, onM
   if (model) Object.assign(settings, { model, customModel: '' });
   if (session) settings.session = session.slice(0, 30);
   let state = { ...initialState(data), settings };
-  if (chat) state.model = modelName ?? modelOf(settings);
+  const nameOf = (prefs) => modelName?.(prefs) ?? modelOf(prefs);
+  if (chat) state.model = nameOf(settings);
   state.local = !!modelName;
   let running = null; // AbortController of the reply in progress
   let timer;
@@ -58,9 +58,11 @@ export function runTui(data, { onChange = () => {}, onCodeChange = () => {}, onM
         if (value === state.settings[key]) continue;
         saveSetting(key, value);
         if (key === 'mouse') stdout.write(value ? MOUSE_ON : MOUSE_OFF);
-        if (chat) next = { ...next, model: modelName ?? modelOf(next.settings) };
-        // Saved thinking belongs to one account, so a new key or address starts over.
+        if (chat) next = { ...next, model: nameOf(next.settings) };
+        // A different model or address starts over.
+        if (['apiKey', 'apiUrl', 'customModel', 'model'].includes(key)) next = { ...next, test: null };
         if ((key === 'apiKey' || key === 'apiUrl') && chat) {
+          stopScan();
           running?.abort();
           chat.clear();
           next.chat.log.push({ kind: 'note', text: 'API settings changed, so the model has forgotten the earlier conversation.' });
@@ -99,17 +101,13 @@ export function runTui(data, { onChange = () => {}, onCodeChange = () => {}, onM
         return draw();
       }
       const controller = (scanning = new AbortController());
+      const prefs = state.settings; // one scan talks to one model
       state = { ...state, scanning: 'scanning…' };
       draw();
       await new Promise((r) => setImmediate(r));
       try {
-        const result = scan(state.data, scanner.files(), scanner.readLines);
-        keep(result.data);
-        state = { ...state, data: result.data, code: newCodeReview(), graphs: newGraphs() };
-        onData(state.data);
-        const skipped = [result.unread && `${result.unread} file(s) could not be read`, result.dropped && `${result.dropped} more finding(s) not shown`].filter(Boolean);
-        log(`Scanned ${result.scanned} file(s): ${result.found} finding(s). THREAT MODEL, SECURE CODE REVIEW, GRAPHS, ARTIFACTS and OVERVIEW are filled in.${skipped.length ? ` Note: ${skipped.join(', ')}.` : ''}`);
-        log('Findings come from code rules, which catch common mistakes only. A clean result does not mean the code is safe.');
+        const files = scanner.files();
+        state = { ...state, data: { ...state.data, files }, code: newCodeReview(), graphs: newGraphs() };
         // Progress: what is being worked on, and how the current prompt is going.
         const progress = { n: 0, total: 0, file: '', pass: '', doing: 'loading the model', prompts: 0, tokens: 0, since: Date.now(), started: Date.now() };
         state = { ...state, scanning: 'model: loading…', progress };
@@ -123,8 +121,8 @@ export function runTui(data, { onChange = () => {}, onCodeChange = () => {}, onM
         const token = () => { progress.tokens++; };
         draw();
         const stats = await runPipeline({
-          ask: (text, schema) => { prompt(); return scanner.ask(text, schema, controller.signal, token); },
-          files: scanner.files(), readLines: scanner.readLines, force, signal: controller.signal, model: scanner.model,
+          ask: (text, schema) => { prompt(); return scanner.ask(text, schema, controller.signal, token, prefs); },
+          files, readLines: scanner.readLines, force, signal: controller.signal, model: scanner.model(prefs),
           current: () => state.data,
           apply: (next) => { keep(next); state = { ...state, data: next }; onData(next); draw(); },
           onStep: step,
@@ -136,20 +134,7 @@ export function runTui(data, { onChange = () => {}, onCodeChange = () => {}, onM
         });
         log(stats.files ? `Model loop finished after ${stats.rounds} round(s) on ${stats.files} file(s). Threats: ${stats.threat.kept} of ${stats.threat.proposed} passed the second check. Code review: ${stats.review.kept} of ${stats.review.proposed}.${stats.failed ? ` ${stats.failed} answer(s) were unreadable.` : ''}${stats.left ? ` ${stats.left} file(s) wait for the next scan.` : ''}` : 'No file changed since the model last read it.');
         writeReports(state.data);
-        const pending = needingNotes(state.data.findings);
-        for (const [i, finding] of pending.entries()) {
-          Object.assign(progress, { stage: 0, n: i + 1, total: pending.length, file: finding.file, pass: 'notes', round: 0, doing: `explaining "${finding.title}"` });
-          state = { ...state, scanning: `model notes ${i + 1}/${pending.length}` };
-          prompt();
-          draw();
-          const note = await scanner.explain(finding, controller.signal, token);
-          // You may have decided on it meanwhile, so find it again.
-          const findings = state.data.findings.map((f) => (f.rule === finding.rule && f.file === finding.file && f.startLine === finding.startLine ? { ...f, note } : f));
-          const next = { ...state.data, findings };
-          keep(next);
-          state = { ...state, data: next };
-          onData(next);
-        }
+        log('A small local model misses bugs and invents others. No findings does not mean the code is safe.');
       } catch (err) {
         log(controller.signal.aborted ? 'Model scan stopped. What it had found is kept.' : `${err.message}`, controller.signal.aborted ? 'note' : 'error');
       }
@@ -222,7 +207,18 @@ export function runTui(data, { onChange = () => {}, onCodeChange = () => {}, onM
       reviewing = null;
       if (!restored) draw();
     };
+    const runTest = async () => {
+      if (state.test && state.test.ok === undefined) return;
+      const settings = state.settings;
+      const show = (test) => { state = { ...state, test }; if (!restored) draw(); };
+      if (!testModel) return show({ ok: false, text: 'This is the demo, so there is nothing to connect to.' });
+      show({ text: 'asking…' });
+      const result = await testModel(settings);
+      // A result for settings you have since changed would mislead.
+      if (state.test) show(result);
+    };
     const run = (action) => {
+      if (action.type === 'test') runTest();
       // OSC 52 asks the terminal to set the clipboard. Base64 keeps the text from being read as commands.
       if (action.type === 'copy') stdout.write(`\x1b]52;c;${Buffer.from(action.text).toString('base64')}\x07`);
       if (action.type === 'export') {

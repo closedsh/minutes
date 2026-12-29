@@ -1,13 +1,16 @@
 // The threat model, driven by the model. A small model invents things, so the harness keeps it
 // on a short lead: small chunks, forced JSON, only lines that exist, and a second opinion.
 // Each chunk is asked again and again, without the lines already raised, until nothing is left.
-import { ACTORS, ASSETS, redact } from './rules.js';
+import { redact } from './redact.js';
 import { hashOf } from './code-review.js';
 import { STRIDE } from './schema.js';
 
 const SOURCE = /\.([mc]?[jt]s|[jt]sx|py)$/i;
 const CHUNK = 50;
 const MAX_FILES = 30;
+// Used only if the model names no actors or assets of its own.
+export const ACTORS = [{ id: 'A1', name: 'Outside attacker', goal: 'Abuse the input the app accepts', access: 'The public interface', skill: 'Medium' }];
+export const ASSETS = [{ id: 'D1', name: 'Application data', sensitivity: 'Private', location: 'database and files' }];
 const MAX_ROUNDS = 25; // per chunk; lines run out first, this is only a backstop
 const SEVERITY = ['critical', 'high', 'medium', 'low'];
 export const object = (properties) => ({ type: 'object', properties, required: Object.keys(properties) });
@@ -45,7 +48,9 @@ async function round(ask, pass, file, lines, from, tried, { about, actors, asset
     const at = chunk.findIndex((l) => l.trim() === item.line);
     if (at < 0 || tried.has(item.line) || !item.title?.trim()) return [];
     tried.add(item.line);
-    return [{ ...item, at: from + at + 1 }];
+    // A proxied model may not keep to the allowed values, and the saved files only accept these.
+    const severity = SEVERITY.includes(item.severity) ? item.severity : 'medium';
+    return [{ ...item, severity, ...('stride' in item && { stride: STRIDE.includes(item.stride) ? item.stride : 'Tampering' }), at: from + at + 1 }];
   });
 }
 
@@ -116,12 +121,13 @@ function add(data, file, lines, claim, reason, { actors, assets }) {
 
 // Forgets the model's earlier findings in a file, except ones you have acted on.
 const untouched = (f) => f.by === 'model' && !f.decision && (f.fixStatus ?? 'todo') === 'todo';
-function clear(data, file) {
+function clear(data, file, lines) {
+  const present = lines && new Set(lines.map((l) => shown(l).trim()));
   const drop = new Set(data.findings.filter((f) => untouched(f) && f.file === file).map((f) => f.threatId));
   const result = data.codeResults[file];
   return {
     ...data,
-    findings: data.findings.filter((f) => !drop.has(f.threatId)), threats: data.threats.filter((t) => !drop.has(t.id)),
+    findings: data.findings.filter((f) => !drop.has(f.threatId)).map((f) => (f.file === file && f.fixStatus === 'done' && present && !present.has(f.remediation?.before) ? { ...f, confirmed: true } : f)), threats: data.threats.filter((t) => !drop.has(t.id)),
     codeResults: result ? { ...data.codeResults, [file]: { ...result, findings: result.findings.filter((f) => !untouched(f)) } } : data.codeResults,
   };
 }
@@ -152,13 +158,13 @@ export async function llmScan({ ask, files, readLines, current, apply, onStep = 
     const run = (pass, skip) => exhaust({ ask, pass, file, lines, skip, stats, signal, onEvent, known, onStep: (step) => onStep({ ...step, file, n: n + 1, total: stats.files }) });
 
     const threats = await run('threat', []);
-    let data = clear(current(), file);
+    let data = clear(current(), file, lines);
     for (const { claim, reason } of threats.found) {
       const before = data.findings.length;
       data = add(data, file, lines, claim, reason, known);
       stats.threat.kept += data.findings.length - before;
     }
-    const result = data.codeResults[file] ?? { summary: '', findings: [], hash: hashOf(lines) };
+    const result = { summary: '', findings: [], ...data.codeResults[file], hash: hashOf(lines) };
     data = { ...data, codeResults: { ...data.codeResults, [file]: result } };
     apply(data);
 
@@ -168,7 +174,7 @@ export async function llmScan({ ask, files, readLines, current, apply, onStep = 
     stats.review.kept += found.length;
     const now = data.codeResults[file];
     // A file with a failed chunk is tried again next time.
-    apply({ ...data, codeResults: { ...data.codeResults, [file]: { ...now, findings: [...now.findings, ...found], modelHash: threats.failed || review.failed ? '' : stamp(lines) } } });
+    apply({ ...data, codeResults: { ...data.codeResults, [file]: { ...now, findings: [...now.findings, ...found], summary: 'The model raised nothing more that it could confirm. That does not mean the file is safe.', modelHash: threats.failed || review.failed ? '' : stamp(lines) } } });
   }
   return stats;
 }
