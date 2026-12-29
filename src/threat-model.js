@@ -8,7 +8,6 @@ const [THREAT_SECTION, FIX_SECTION] = [0, 5];
 const POINTS = { entry: 'entries', exit: 'exits' };
 const UNMAPPED = '_unmapped';
 const SEVERITIES = ['critical', 'high', 'medium', 'low'];
-const TEST = { confirmed: ['✗ confirmed by test', 'critical'], blocked: ['✓ blocked in test', 'green'], unproven: ['? not proven', 'amber'], untested: ['not tested yet', 'dim'] };
 const SHORT = { critical: 'CRIT', high: 'HIGH', medium: 'MED', low: 'LOW' };
 const FIX = { todo: ['to do', 'amber'], doing: ['doing', 'blue'], done: ['done', 'green'], accepted: ['risk kept', 'dim'] };
 const SPIN = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏';
@@ -311,7 +310,7 @@ function rowOf(data, ref, reviewed) {
   const all = related(data, ref);
   const open = all.finding.filter((r) => !find(data, r).decision).length;
   const count = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
-  if (ref.type === 'threat') return [SHORT[item.severity], item.severity, item.title, item.test ? TEST[item.test.status]?.[0] ?? item.test.status : all.finding.length ? `${count(all.finding.length, 'finding')} · ${open} open` : item.id in reviewed ? 'no findings' : 'not reviewed'];
+  if (ref.type === 'threat') return [SHORT[item.severity], item.severity, item.title, all.finding.length ? `${count(all.finding.length, 'finding')} · ${open} open` : item.id in reviewed ? 'no findings' : 'not reviewed'];
   if (POINTS[ref.type]) return ['', '', item.name, `${item.file.split('/').at(-1)}:${item.line}`];
   if (ref.type === 'actor') return ['', '', item.name, count(all.threat.length, 'threat')];
   if (ref.type === 'asset') return ['', '', item.name, `${item.sensitivity} · ${count(all.threat.length, 'threat')}`];
@@ -331,14 +330,12 @@ function detail(data, ref, w, chosen) {
 
   if (ref.type === 'threat') {
     para(item.title, 'bold');
-    badge(item.severity, item.id === UNMAPPED ? item.stride : `${item.stride} · ${item.id}${item.id.startsWith('M-') ? ' · by model' : item.id.startsWith('D-') ? ' · from design' : ''}`);
+    badge(item.severity, item.id === UNMAPPED ? item.stride : `${item.stride} · ${item.id}${item.id.startsWith('M-') ? ' · by model' : item.id.startsWith('D-') ? ' · from graphs' : item.id.startsWith('Q-') ? ' · CodeQL' : ''}`);
     out.push([]);
     para(item.description);
-    if (item.test) {
-      const [label, color] = TEST[item.test.status] ?? TEST.untested;
-      head('TEST');
-      para(label, color);
-      if (item.test.detail) para(item.test.detail, 'dim');
+    if (item.mitigation) {
+      head('MITIGATION');
+      para(item.mitigation, 'green');
     }
     const found = findingsIn(data, ref.id);
     head(`FINDINGS (${found.length})`);
@@ -354,7 +351,7 @@ function detail(data, ref, w, chosen) {
       if (on) {
         para(f.why, '', '  ');
         para(`Evidence: ${f.evidence}`, 'dim', '  ');
-        if (f.note) para(f.by === 'codeql' || f.by === 'test' ? f.note : `Why the model kept it (may be wrong): ${f.note}`, 'purple', '  ');
+        if (f.note) para(f.by === 'codeql' ? f.note : `Why the model kept it (may be wrong): ${f.note}`, 'purple', '  ');
         para(`Fix: ${f.fix}`, 'green', '  ');
       }
       out.push([]);

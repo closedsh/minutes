@@ -162,17 +162,21 @@ export function codeColumns(data, code, widths, height, tick) {
   if (f) {
     const [label, style] = STATUS[f.decision ?? 'open'];
     para(f.title, 'bold');
-    right.push([[` ${f.severity.toUpperCase()} `, `${f.severity}Bar`], [f.threat ? ` threat ${f.threat}${f.by === 'model' ? ' · by model' : f.by === 'codeql' ? ' · CodeQL' : f.by === 'test' ? ' · proven by test' : ''}` : ' file review', 'purple']]);
+    right.push([[` ${f.severity.toUpperCase()} `, `${f.severity}Bar`], [f.threat ? ` threat ${f.threat}${f.by === 'model' ? ' · by model' : f.by === 'codeql' ? ' · CodeQL' : ''}` : ' file review', 'purple']]);
     para(`${file} lines ${f.startLine}-${f.endLine}`, 'blue');
     right.push([[label, style], ['  ·  from reading code, not tested', 'dim']]);
     head('WHY IT MATTERS');
     para(f.why);
+    if (f.reach) {
+      head('KNOWLEDGE GRAPH', 'teal');
+      para(f.reach);
+    }
     if (f.flow?.length) {
       head('DATA FLOW');
       f.flow.forEach((step, i) => para(`${i ? '↓ ' : '● '}${step}`, i === f.flow.length - 1 ? 'critical' : 'amber'));
     }
     if (f.note) {
-      head(f.by === 'codeql' ? 'CODEQL AND THE MODEL' : f.by === 'test' ? 'SANDBOX TEST' : 'WHY THE MODEL KEPT IT (may be wrong)', 'purple');
+      head(f.by === 'codeql' ? 'CODEQL AND THE MODEL' : 'WHY THE MODEL KEPT IT (may be wrong)', 'purple');
       para(f.note);
     }
     head('EVIDENCE', 'high');

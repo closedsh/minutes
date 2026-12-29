@@ -1,16 +1,15 @@
 // The model's work, in the order a person would threat model: design, code graph, assets,
-// attackers, then threats and code review. Each step is given what the earlier ones found.
+// attackers, then the code review and threats. Each step is given what the earlier ones found.
 import { buildGraph, mermaid, isSource } from './graph.js';
 import { callsOf } from './knowledge.js';
-import { applyAlerts, triage } from './alerts.js';
-import { designThreats, verifyThreats } from './threats.js';
-import { openSandbox } from './sandbox.js';
+import { applyAlerts, triage, reachedThrough } from './alerts.js';
+import { designThreats } from './threats.js';
 import { redact } from './redact.js';
 import { pool } from './pool.js';
 import { hashOf } from './code-review.js';
-import { llmScan, shape, object, oneOf, text, ACTORS, ASSETS } from './llm-scan.js';
+import { shape, object, oneOf, text, ACTORS, ASSETS } from './llm-scan.js';
 
-export const STEPS = ['code graphs', 'CodeQL', 'design (HLD)', 'assets', 'threat actors', 'detailed design (LLD)', 'threats', 'testing threats', 'code review'];
+export const STEPS = ['code graphs', 'CodeQL', 'design (HLD)', 'assets', 'threat actors', 'detailed design (LLD)', 'code review', 'threats'];
 const MAX_LLD = 20;
 const MAX_FILES = 30;
 const list = (items, max = 8) => ({ type: 'array', maxItems: max, items });
@@ -162,15 +161,26 @@ function dropPatternResults(data) {
   return { ...data, findings, threats, actors: data.actors.filter(keep), assets: data.assets.filter(keep) };
 }
 
-export async function runPipeline({ ask, files, readLines, current, apply, onStep = () => {}, onEvent = () => {}, force = false, signal, model = '', agents = 1, rounds = 1, knowledge: build, codeql, sandbox = openSandbox }) {
-  const cleaned = dropPatternResults(current());
+// Earlier versions let the model raise findings by reading code, and tested threats. Those results
+// go, except ones you acted on: the review is now CodeQL's, and threats come from the graphs.
+function dropModelResults(data) {
+  const old = (f) => (f.by === 'model' || f.by === 'test') && !f.decision && (f.fixStatus ?? 'todo') === 'todo';
+  const kept = data.findings.filter((f) => !old(f));
+  const codeResults = Object.fromEntries(Object.entries(data.codeResults ?? {}).map(([file, r]) => [file, r.findings.some(old) ? { ...r, findings: r.findings.filter((f) => !old(f)) } : r]));
+  const threats = data.threats.filter((t) => !t.id.startsWith('M-') || kept.some((f) => f.threatId === t.id));
+  const same = kept.length === data.findings.length && threats.length === data.threats.length && Object.keys(codeResults).every((f) => codeResults[f] === data.codeResults[f]);
+  return same ? data : { ...data, findings: kept, threats, codeResults };
+}
+
+export async function runPipeline({ ask, files, readLines, current, apply, onStep = () => {}, onEvent = () => {}, force = false, signal, model = '', agents = 1, knowledge: build, codeql }) {
+  const cleaned = dropModelResults(dropPatternResults(current()));
   if (cleaned !== current()) apply(cleaned);
 
   // Files that already have findings come first, in case there are too many for one run.
   const flagged = new Set(current().findings.map((f) => f.file));
   const source = files.filter(isSource).sort((a, b) => flagged.has(b) - flagged.has(a));
   const picked = source.slice(0, MAX_FILES);
-  const stamp = `${model}:v5:${hashOf([...picked].sort().map((file) => { try { return `${file} ${hashOf(readLines(file))}`; } catch { return file; } }))}`;
+  const stamp = `${model}:v6:${hashOf([...picked].sort().map((file) => { try { return `${file} ${hashOf(readLines(file))}`; } catch { return file; } }))}`;
 
   const redesign = picked.length && (force || current().hld?.stamp !== stamp);
   const step = (stage, doing) => { signal?.throwIfAborted(); onStep({ stage, pass: STEPS[stage - 1], doing, n: 0, total: 0, file: '', round: 0 }); };
@@ -204,7 +214,7 @@ export async function runPipeline({ ask, files, readLines, current, apply, onSte
       analysed = await codeql(files, readLines, { signal });
       for (const problem of analysed.failed ?? []) onEvent({ type: 'step', text: problem });
       if (analysed.languages.length) {
-        apply(applyAlerts(current(), analysed, readLines));
+        apply(applyAlerts(current(), analysed, readLines, current().actors, current().assets));
         onEvent({ type: 'step', text: `CodeQL (${analysed.languages.join(', ')}): ${analysed.alerts.length} alert(s).` });
       }
       if (analysed.missing?.length) onEvent({ type: 'step', text: `CodeQL is not installed for ${analysed.missing.join(' and ')}.` });
@@ -242,18 +252,13 @@ export async function runPipeline({ ask, files, readLines, current, apply, onSte
   const own = (items, prefix, fallback) => { const found = items.filter((x) => x.id.startsWith(prefix)); return found.length ? found : fallback; };
   const actors = own(mine.actors, 'MA', ACTORS);
   const assets = own(mine.assets, 'MD', ASSETS);
-  // 7. Threats, from the design alone. Kept until the design or the code changes.
-  const shared = { current, apply, agents, signal, onEvent, knowledge };
+  // 7. Code review: each CodeQL alert, explained with the calls that lead to it.
   const staged = (stage) => (s) => onStep(s.done ? s : { ...s, stage });
-  if (redesign || !current().threats.some((t) => t.id.startsWith('D-'))) await designThreats({ ...shared, ask, files: picked, actors, assets, onStep: staged(7) });
-  // 8. Each threat is tested until it has a verdict, then those agents stop.
-  const tested = await verifyThreats({ ...shared, open: sandbox, files, readLines, onStep: staged(8) });
-  if (tested.confirmed + tested.blocked + tested.unproven) onEvent({ type: 'step', text: `Threat tests finished, agents stopped: ${tested.confirmed} confirmed, ${tested.blocked} blocked, ${tested.unproven} could not be proven.` });
-  // 9. Code review: the model's view of each CodeQL alert, then its own pass.
-  const checked = await triage({ ask, current, apply, context, agents, signal, onStep: staged(9), onEvent });
-  const stats = await llmScan({
-    ask, files: source, readLines, current, apply, force, signal, context, agents, rounds, model: `${model}+design5`,
-    actors, assets, passes: ['review'], onStep: staged(9), onEvent,
-  });
-  return { ...stats, tested, codeql: { alerts: analysed.alerts.length, checked } };
+  // Alerts found before the actors and assets existed get theirs now.
+  if (analysed.languages.length) apply(applyAlerts(current(), analysed, readLines, actors, assets));
+  const reach = (f) => reachedThrough(knowledge, f.file, f.startLine);
+  const checked = await triage({ ask, current, apply, actors, assets, context, reach, agents, signal, onStep: staged(7), onEvent });
+  // 8. Threats CodeQL has no query for, from the knowledge graph and the design.
+  if (redesign || !current().threats.some((t) => t.id.startsWith('D-'))) await designThreats({ ask, files: picked, current, apply, knowledge, actors, assets, agents, signal, onStep: staged(8), onEvent });
+  return { files: picked.length, alerts: analysed.alerts.length, checked, threats: current().threats.length, analysed: analysed.languages };
 }

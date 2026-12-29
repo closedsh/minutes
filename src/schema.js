@@ -44,7 +44,7 @@ export const StoredModel = z.object({
     likelihood: z.number().int().default(0),
     impact: z.number().int().default(0),
     preconditions: z.array(z.string()).default([]),
-    test: z.any().optional(),
+    mitigation: z.string().optional(),
   })),
 });
 

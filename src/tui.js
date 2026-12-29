@@ -135,21 +135,20 @@ export function runTui(data, { onChange = () => {}, onCodeChange = () => {}, onM
         draw();
         const stats = await runPipeline({
           ask: (text, schema) => { prompt(); return scanner.ask(text, schema, controller.signal, token, prefs); },
-          files, readLines: scanner.readLines, knowledge: scanner.knowledge, codeql: prefs.codeql ? scanner.analyze : undefined, rounds: prefs.rounds, force, signal: controller.signal, model: scanner.model(prefs), agents: progress.limit,
+          files, readLines: scanner.readLines, knowledge: scanner.knowledge, codeql: prefs.codeql ? scanner.analyze : undefined, force, signal: controller.signal, model: scanner.model(prefs), agents: progress.limit,
           current: () => state.data,
           apply: (next) => { keep(next); state = { ...state, data: next }; onData(next); draw(); },
           onStep: step,
           onEvent: (e) => {
             if (e.type === 'step') log(e.text, 'tool');
             else if (e.type === 'raised') log(`${e.file} · ${e.pass} round ${e.round}: ${e.count} to check`, 'tool');
-            else if (e.type === 'tested') log(`${e.status === 'confirmed' ? '✗ threat confirmed' : e.status === 'blocked' ? '✓ threat blocked' : '? threat unproven'} after ${e.tries} test(s): ${e.title}`, 'result');
             else log(`${e.kept ? '✓ kept' : '✗ dropped'} line ${e.line}: ${e.title}`, 'result');
           },
         });
-        if (stats.codeql.alerts) log(`CodeQL alerts: ${stats.codeql.alerts}, shown on SECURE CODE REVIEW and THREAT MODEL.`);
-        log(stats.files ? `Model loop finished after ${stats.rounds} round(s) on ${stats.files} file(s). Threats: ${stats.tested.confirmed} confirmed by test, ${stats.tested.blocked} blocked, ${stats.tested.unproven} unproven. Code review: ${stats.review.kept} of ${stats.review.proposed}.${stats.failed ? ` ${stats.failed} answer(s) were unreadable.` : ''}${stats.left ? ` ${stats.left} file(s) wait for the next scan.` : ''}` : 'No file changed since the model last read it.');
+        log(stats.files ? `Scan finished. CodeQL alerts: ${stats.alerts}. Threats: ${stats.threats}.` : 'No JavaScript, TypeScript or Python files to scan.');
+        if (!stats.analysed.length) log('CodeQL did not run, so there is no code review. Turn it on in SETTINGS and check it is installed.', 'error');
         writeReports(state.data);
-        log('A small local model misses bugs and invents others. No findings does not mean the code is safe.');
+        log('CodeQL misses bugs, and a small local model can explain them wrongly. No findings does not mean the code is safe.');
       } catch (err) {
         log(controller.signal.aborted ? 'Model scan stopped. What it had found is kept.' : `${err.message}`, controller.signal.aborted ? 'note' : 'error');
       }
