@@ -2,6 +2,7 @@
 // on a short lead: small chunks, forced JSON, only lines that exist, and a second opinion.
 // Each chunk is asked again and again, without the lines already raised, until nothing is left.
 import { redact } from './redact.js';
+import { pool } from './pool.js';
 import { hashOf } from './code-review.js';
 import { STRIDE } from './schema.js';
 
@@ -143,7 +144,7 @@ const flagged = (data, file, lines) => [...data.findings.filter((f) => f.file ==
 
 // Works through the files, reporting after each one. `current` and `apply` let you keep
 // deciding on findings while it runs. Unchanged files are skipped unless `force` is set.
-export async function llmScan({ ask, files, readLines, current, apply, onStep = () => {}, onEvent = () => {}, force = false, signal, model = '', context = () => '', actors = ACTORS, assets = ASSETS }) {
+export async function llmScan({ ask, files, readLines, current, apply, onStep = () => {}, onEvent = () => {}, force = false, signal, model = '', context = () => '', actors = ACTORS, assets = ASSETS, agents = 1 }) {
   // A different model reads every file again.
   const stamp = (lines) => `${model}:${hashOf(lines)}`;
   const todo = files.filter((f) => SOURCE.test(f)).flatMap((file) => {
@@ -153,9 +154,11 @@ export async function llmScan({ ask, files, readLines, current, apply, onStep = 
     return force || !done ? [{ file, lines }] : [];
   });
   const stats = { files: Math.min(todo.length, MAX_FILES), left: Math.max(0, todo.length - MAX_FILES), rounds: 0, failed: 0, threat: { proposed: 0, kept: 0 }, review: { proposed: 0, kept: 0 } };
-  for (const [n, { file, lines }] of todo.slice(0, MAX_FILES).entries()) {
+  let finished = 0;
+  // One agent per file. Results are written without waiting in between, so agents cannot undo each other.
+  await pool(todo.slice(0, MAX_FILES), agents, async ({ file, lines }, i, agent) => {
     const known = { about: context(file), actors, assets };
-    const run = (pass, skip) => exhaust({ ask, pass, file, lines, skip, stats, signal, onEvent, known, onStep: (step) => onStep({ ...step, file, n: n + 1, total: stats.files }) });
+    const run = (pass, skip) => exhaust({ ask, pass, file, lines, skip, stats, signal, onEvent, known, onStep: (step) => onStep({ ...step, file, agent, n: finished, total: stats.files }) });
 
     const threats = await run('threat', []);
     let data = clear(current(), file, lines);
@@ -175,6 +178,8 @@ export async function llmScan({ ask, files, readLines, current, apply, onStep = 
     const now = data.codeResults[file];
     // A file with a failed chunk is tried again next time.
     apply({ ...data, codeResults: { ...data.codeResults, [file]: { ...now, findings: [...now.findings, ...found], summary: 'The model raised nothing more that it could confirm. That does not mean the file is safe.', modelHash: threats.failed || review.failed ? '' : stamp(lines) } } });
-  }
+    finished++;
+    onStep({ agent, done: true, n: finished, total: stats.files });
+  });
   return stats;
 }

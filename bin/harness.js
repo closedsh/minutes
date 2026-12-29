@@ -37,25 +37,25 @@ async function main() {
     if (tooBroad) throw new Error('that is your whole home folder or disk; name a project folder');
     const { writeReports } = await import('../src/artifacts.js');
     const { runPipeline } = await import('../src/pipeline.js');
-    const { ask, idOf } = await import('../src/model.js');
+    const { ask, idOf, agentsOf } = await import('../src/model.js');
     const { loadSettings } = await import('../src/settings.js');
     const prefs = loadSettings();
     if (prefs.apiUrl) console.error(clean(`Sending code to the proxy at ${prefs.apiUrl}.`));
     let latest = { ...data, files: repo.list() };
     const save = () => { persistModel(latest); persist(latest); persistCode(latest); };
-    const stats = await runPipeline({ ask: (prompt, schema) => ask(prompt, schema, undefined, undefined, prefs), model: idOf(prefs), files: repo.list(), readLines: repo.readLines, current: () => latest, apply: (next) => { latest = next; save(); }, onStep: (s) => console.error(clean(`  step ${s.stage}/6 ${s.pass} ${s.total ? `${s.n}/${s.total} ${s.file} ` : ''}· ${s.doing}`)), onEvent: (e) => e.type === 'step' && console.error(clean(e.text)) });
+    const stats = await runPipeline({ ask: (prompt, schema) => ask(prompt, schema, undefined, undefined, prefs), model: idOf(prefs), agents: agentsOf(prefs), files: repo.list(), readLines: repo.readLines, current: () => latest, apply: (next) => { latest = next; save(); }, onStep: (s) => s.done || console.error(clean(`  step ${s.stage}/6 ${s.pass} ${s.agent ? `[agent ${s.agent}] ${s.file} ` : ''}· ${s.doing}`)), onEvent: (e) => e.type === 'step' && console.error(clean(e.text)) });
     writeReports(latest);
     console.log(`Model: ${stats.files} file(s), ${stats.rounds} round(s). Threats kept ${stats.threat.kept}/${stats.threat.proposed}, review findings kept ${stats.review.kept}/${stats.review.proposed}. Reports are in .harness/artifacts.`);
     return;
   }
 
-  const { createModelChat, ask, labelOf, idOf, testConnection } = await import('../src/model.js');
+  const { createModelChat, ask, labelOf, idOf, agentsOf, testConnection } = await import('../src/model.js');
   let live = data;
   const chat = createModelChat({ repo, getData: () => live });
   return runTui(data, {
     onChange: persist, onCodeChange: persistCode, onModelChange: persistModel, chat, modelName: labelOf, testModel: testConnection, session: values.name ?? repo.name,
     onData: (next) => { live = next; },
-    scanner: { files: () => repo.list(), readLines: repo.readLines, ask, model: idOf, blocked: tooBroad ? 'This is your whole home folder or disk. Start minutes inside a project to scan it.' : '' },
+    scanner: { files: () => repo.list(), readLines: repo.readLines, ask, model: idOf, agents: agentsOf, blocked: tooBroad ? 'This is your whole home folder or disk. Start minutes inside a project to scan it.' : '' },
   });
 }
 

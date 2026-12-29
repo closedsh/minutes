@@ -105,15 +105,20 @@ function transcript(chat, w) {
 
 const SPIN = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏';
 
-// Three lines that show where a scan has got to.
+// Where a scan has got to, with a line for every agent at work.
 function progressLines(p, w, tick) {
   const seconds = (since) => Math.round((Date.now() - since) / 1000);
   const size = Math.max(10, Math.min(30, w - 40));
-  const done = p.total ? Math.round(((p.n - 1) / p.total) * size) : 0;
+  const done = p.total ? Math.round((p.n / p.total) * size) : 0;
+  const agents = Object.entries(p.agents ?? {});
+  const what = (a) => `${a.pass && a.stage > 4 ? `${a.pass} · ` : ''}${a.round ? `round ${a.round} · ` : ''}${a.doing}`;
   return [
-    [[` ${SPIN[tick % SPIN.length]} `, 'amber'], ['█'.repeat(done), 'teal'], ['░'.repeat(size - done), 'dim'], [p.total ? `  ${p.pass === 'notes' ? 'note' : 'file'} ${p.n}/${p.total}  ` : '  ', 'bold'], [p.file, 'blue']],
-    [[`   ${p.stage ? `step ${p.stage}/6 ${p.pass} · ` : ''}${p.round ? `round ${p.round} · ` : ''}${p.doing}`, '']],
-    [[`   prompt ${p.prompts} · ${seconds(p.since)}s · ${p.tokens ? `${p.tokens} tokens written` : 'reading'} · total ${seconds(p.started)}s · Esc stops`, 'dim']],
+    [[` ${SPIN[tick % SPIN.length]} `, 'amber'], [p.stage ? `step ${p.stage}/6 ${p.pass}  ` : '', 'bold'], ['█'.repeat(done), 'teal'], ['░'.repeat(size - done), 'dim'], [p.total ? `  ${p.n}/${p.total} done` : '', 'bold']],
+    // Design, assets and actors build on each other, so one agent does those alone.
+    agents.length ? [[`   ${agents.length} agent${agents.length === 1 ? '' : 's'} running`, 'tealBold'], [p.limit ? ` of ${p.limit}` : '', 'dim']] : [['   1 agent running', 'tealBold'], ['  this step cannot be split', 'dim']],
+    ...agents.map(([id, a]) => [[`   #${id} `, 'purple'], [`${a.file} `, 'blue'], [what(a), ''], [` · ${seconds(a.since)}s`, 'dim']]),
+    ...(agents.length ? [] : [[[`   ${p.file ? `${p.file} · ` : ''}${p.doing}`, '']]]),
+    [[`   prompt ${p.prompts} · ${p.tokens ? `${p.tokens} tokens written` : 'reading'} · total ${seconds(p.started)}s · Esc stops`, 'dim']],
   ];
 }
 
