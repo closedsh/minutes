@@ -109,20 +109,25 @@ export function runTui(data, { onChange = () => {}, onCodeChange = () => {}, onM
         const files = scanner.files();
         state = { ...state, data: { ...state.data, files }, code: newCodeReview(), graphs: newGraphs() };
         // Progress: what is being worked on, and how the current prompt is going.
-        const progress = { n: 0, total: 0, file: '', pass: '', doing: 'loading the model', prompts: 0, tokens: 0, since: Date.now(), started: Date.now() };
+        const progress = { n: 0, total: 0, file: '', pass: '', doing: 'loading the model', prompts: 0, tokens: 0, since: Date.now(), started: Date.now(), limit: scanner.agents(prefs), agents: {} };
         state = { ...state, scanning: 'model: loading…', progress };
         reviewTimer = setInterval(() => { state.tick++; draw(); }, 500);
-        const step = (next) => {
-          Object.assign(progress, next);
-          state = { ...state, scanning: `step ${progress.stage}/${STEPS.length} · ${progress.pass}` };
+        // Each agent keeps its own line until it finishes its file.
+        const step = ({ agent, done, ...next }) => {
+          if (done) delete progress.agents[agent];
+          else if (agent) progress.agents[agent] = { ...next, since: Date.now() };
+          else progress.agents = {};
+          Object.assign(progress, next, { since: Date.now() });
+          const running = Object.keys(progress.agents).length;
+          state = { ...state, scanning: `step ${progress.stage}/${STEPS.length} · ${progress.pass}${running ? ` · ${running} agent${running > 1 ? 's' : ''}` : ''}` };
           draw();
         };
-        const prompt = () => Object.assign(progress, { prompts: progress.prompts + 1, tokens: 0, since: Date.now() });
+        const prompt = () => Object.assign(progress, { prompts: progress.prompts + 1, tokens: 0 });
         const token = () => { progress.tokens++; };
         draw();
         const stats = await runPipeline({
           ask: (text, schema) => { prompt(); return scanner.ask(text, schema, controller.signal, token, prefs); },
-          files, readLines: scanner.readLines, force, signal: controller.signal, model: scanner.model(prefs),
+          files, readLines: scanner.readLines, force, signal: controller.signal, model: scanner.model(prefs), agents: progress.limit,
           current: () => state.data,
           apply: (next) => { keep(next); state = { ...state, data: next }; onData(next); draw(); },
           onStep: step,

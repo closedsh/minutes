@@ -2,6 +2,7 @@
 // With a URL it is that LiteLLM proxy (or anything else speaking the OpenAI chat format).
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { redact } from './redact.js';
 
 export const MODEL = 'qwen2.5-coder:7b';
@@ -14,10 +15,11 @@ function target(prefs = {}) {
   return { proxy: true, base: prefs.apiUrl.replace(/\/+$/, '').replace(/\/v1$/, ''), key: prefs.apiKey, model: prefs.customModel || prefs.model };
 }
 export const labelOf = (prefs) => (target(prefs).proxy ? `${target(prefs).model} via proxy` : 'qwen2.5-coder 7B (local)');
+export const agentsOf = (prefs) => (Number.isInteger(prefs.agents) ? prefs.agents : target(prefs).proxy ? 4 : 1);
 // Changes when a different model would be answering.
 export const idOf = (prefs) => (target(prefs).proxy ? `${target(prefs).base}|${target(prefs).model}` : MODEL);
 
-async function call(to, route, { body, signal } = {}) {
+async function call(to, route, { body, signal } = {}, attempt = 1) {
   const who = to.proxy ? 'Proxy' : 'Ollama';
   let res;
   try {
@@ -30,6 +32,12 @@ async function call(to, route, { body, signal } = {}) {
     if (signal?.aborted) throw err;
     throw new Error(`${who} at ${to.base} could not be reached (${err.cause?.code ?? err.cause?.message ?? err.message})`);
   }
+  // Several agents can trip a rate limit, so wait and try again.
+  if ((res.status === 429 || res.status === 503) && attempt < 4) {
+    await res.body?.cancel();
+    await sleep(Math.min(Number(res.headers.get('retry-after')) || 2 ** attempt, 30) * 1000, undefined, { signal });
+    return call(to, route, { body, signal }, attempt + 1);
+  }
   if (!res.ok) {
     let text = (await res.text()).slice(0, 300);
     if (to.key) text = text.replaceAll(to.key, '[key]');
@@ -38,8 +46,12 @@ async function call(to, route, { body, signal } = {}) {
   return res;
 }
 
+// Agents starting together must not each start Ollama.
+let starting = null;
+const ensureLocal = (to) => (starting ??= startLocal(to).finally(() => { starting = null; }));
+
 // Starts Ollama if it is not running. The model has to be pulled already.
-async function ensureLocal(to) {
+async function startLocal(to) {
   const tags = () => call(to, '/api/tags').then((r) => r.json());
   let list = await tags().catch(() => null);
   if (!list) {
@@ -47,7 +59,7 @@ async function ensureLocal(to) {
     server.on('error', () => {});
     server.unref();
     for (let i = 0; i < 40 && !list; i++) {
-      await new Promise((r) => setTimeout(r, 250));
+      await sleep(250);
       list = await tags().catch(() => null);
     }
     if (!list) throw new Error('could not start Ollama (is "ollama" installed?)');

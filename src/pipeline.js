@@ -2,6 +2,7 @@
 // attackers, then threats and code review. Each step is given what the earlier ones found.
 import { buildGraph, mermaid, isSource } from './graph.js';
 import { redact } from './redact.js';
+import { pool } from './pool.js';
 import { hashOf } from './code-review.js';
 import { llmScan, shape, object, oneOf, text, ACTORS, ASSETS } from './llm-scan.js';
 
@@ -18,23 +19,27 @@ async function request(ask, prompt, schema, example) {
   }
 }
 
-async function design({ ask, files, readLines, onStep, onEvent, signal }) {
+async function design({ ask, files, readLines, onStep, onEvent, signal, agents }) {
   const step = (n, doing, extra = {}) => { signal?.throwIfAborted(); onStep({ stage: n, pass: STEPS[n - 1], doing, n: 0, total: 0, file: '', round: 0, ...extra }); };
 
   // 1. What each file does, then how they fit together.
-  const notes = [];
-  for (const [i, file] of files.entries()) {
-    step(1, 'reading what it does', { n: i + 1, total: files.length, file });
-    let code;
-    try { code = readLines(file).map(redact).join('\n').slice(0, 6000); } catch { continue; }
+  const found = [];
+  let read = 0;
+  await pool(files, agents, async (file, i, agent) => {
+    step(1, 'reading what it does', { agent, n: read, total: files.length, file });
     try {
+      let code;
+      try { code = readLines(file).map(redact).join('\n').slice(0, 6000); } catch { return; }
       const note = await request(ask, `File ${file}:\n${code}\n\nWhat does this file do, where does its input come from, and what data does it touch?`,
         object({ purpose: text, inputs: text, data: text }), { purpose: '<one sentence>', inputs: '<short>', data: '<short>' });
-      notes.push({ file, purpose: short(note.purpose), inputs: short(note.inputs, 120), data: short(note.data, 120) });
+      found[i] = { file, purpose: short(note.purpose), inputs: short(note.inputs, 120), data: short(note.data, 120) };
     } catch (err) {
       if (!(err instanceof SyntaxError)) throw err;
+    } finally {
+      onStep({ agent, done: true, n: ++read, total: files.length });
     }
-  }
+  });
+  const notes = found.filter(Boolean); // in file order, whichever agent finished first
   step(1, 'writing the high level design');
   const summary = notes.map((n) => `- ${n.file}: ${n.purpose} Input: ${n.inputs}. Data: ${n.data}.`).join('\n').slice(0, 14_000);
   const names = notes.map((n) => n.file);
@@ -108,7 +113,7 @@ function dropPatternResults(data) {
   return { ...data, findings, threats, actors: data.actors.filter(keep), assets: data.assets.filter(keep) };
 }
 
-export async function runPipeline({ ask, files, readLines, current, apply, onStep = () => {}, onEvent = () => {}, force = false, signal, model = '' }) {
+export async function runPipeline({ ask, files, readLines, current, apply, onStep = () => {}, onEvent = () => {}, force = false, signal, model = '', agents = 1 }) {
   const cleaned = dropPatternResults(current());
   if (cleaned !== current()) apply(cleaned);
 
@@ -120,7 +125,7 @@ export async function runPipeline({ ask, files, readLines, current, apply, onSte
 
   let graph;
   if (picked.length && (force || current().hld?.stamp !== stamp)) {
-    const made = await design({ ask, files: picked, readLines, onStep, onEvent, signal });
+    const made = await design({ ask, files: picked, readLines, onStep, onEvent, signal, agents });
     made.hld.stamp = stamp;
     graph = made.graph;
     apply(install(current(), made));
@@ -137,8 +142,8 @@ export async function runPipeline({ ask, files, readLines, current, apply, onSte
   const mine = current();
   const own = (items, prefix, fallback) => { const found = items.filter((x) => x.id.startsWith(prefix)); return found.length ? found : fallback; };
   return llmScan({
-    ask, files: source, readLines, current, apply, force, signal, context, model: `${model}+design`,
+    ask, files: source, readLines, current, apply, force, signal, context, agents, model: `${model}+design`,
     actors: own(mine.actors, 'MA', ACTORS), assets: own(mine.assets, 'MD', ASSETS),
-    onStep: (s) => onStep({ ...s, stage: s.pass === 'review' ? 6 : 5 }), onEvent,
+    onStep: (s) => onStep(s.done ? s : { ...s, stage: s.pass === 'review' ? 6 : 5 }), onEvent,
   });
 }

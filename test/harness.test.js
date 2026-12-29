@@ -12,7 +12,8 @@ import { createMouse } from '../src/mouse.js';
 import { redact } from '../src/redact.js';
 import http from 'node:http';
 import { SETTINGS } from '../src/settings.js';
-import { ask as askModel, testConnection } from '../src/model.js';
+import { ask as askModel, testConnection, agentsOf } from '../src/model.js';
+import { pool } from '../src/pool.js';
 import { llmScan } from '../src/llm-scan.js';
 import { runPipeline } from '../src/pipeline.js';
 import { demo, demoFiles } from '../src/demo.js';
@@ -458,10 +459,10 @@ test('the model loop goes on until nothing is left, keeping only confirmed claim
 });
 
 test('scan progress shows the file, step and prompt on the chat tab', () => {
-  const progress = { n: 2, total: 4, file: 'api/run.js', stage: 5, pass: 'threats', round: 3, doing: 'checking "SQL injection"', prompts: 7, tokens: 42, since: Date.now(), started: Date.now() };
+  const progress = { n: 2, total: 4, file: 'api/run.js', stage: 5, pass: 'threats', round: 3, doing: 'checking "SQL injection"', limit: 4, agents: { 1: { stage: 5, pass: 'threats', round: 3, file: 'api/run.js', doing: 'checking "SQL injection"', since: Date.now() }, 2: { stage: 5, pass: 'threats', round: 1, file: 'api/users.py', doing: 'looking for more', since: Date.now() } }, prompts: 7, tokens: 42, since: Date.now(), started: Date.now() };
   const state = { ...initialState(demo), progress };
   const out = render(state, 100, 30);
-  assert.match(out.join('\n'), /file 2\/4 +api\/run\.js[\s\S]*step 5\/6 threats · round 3 · checking "SQL injection"[\s\S]*prompt 7 · \d+s · 42 tokens/);
+  assert.match(out.join('\n'), /step 5\/6 threats[\s\S]*2\/4 done[\s\S]*2 agents running of 4[\s\S]*#1 api\/run\.js threats · round 3 · checking "SQL injection"[\s\S]*#2 api\/users\.py[\s\S]*prompt 7 · 42 tokens/);
   for (const line of out) assert.equal([...line].length, 100);
 });
 
@@ -484,7 +485,7 @@ test('the pipeline goes design, graph, assets, actors, then threats that use the
     return { items: [{ line: f.line.enum[0], title: 'Bad', attack: 'a', why: 'w', fix: 'f', stride: 'Tampering', severity: 'high', actor: 'Web user', asset: 'The host' }] };
   };
   const stages = [];
-  const run = () => runPipeline({ ask, files: Object.keys(files), readLines: (f) => files[f], current: () => data, apply: (next) => { data = next; }, onStep: (s) => stages.at(-1) !== s.stage && stages.push(s.stage), onEvent: (e) => seen.push(e) });
+  const run = () => runPipeline({ ask, files: Object.keys(files), readLines: (f) => files[f], current: () => data, apply: (next) => { data = next; }, onStep: (s) => !s.done && stages.at(-1) !== s.stage && stages.push(s.stage), onEvent: (e) => seen.push(e) });
   await run();
   assert.deepEqual(stages.slice(0, 5), [1, 2, 3, 4, 5]);
   assert.ok(stages.includes(6) || stages.includes(5));
@@ -523,4 +524,32 @@ test('with a URL the model is that proxy, the key goes only there, and answers a
   const state = update({ ...initialState(demo), tab: 6, setting: SETTINGS.findIndex((s) => s.key === 'test') }, 'return');
   assert.deepEqual(state.pending, { type: 'test' });
   assert.match(render({ ...state, test: { ok: true, text: 'Proxy works' } }, 100, 30).join('\n'), /run test[\s\S]*✓ Proxy works/);
+});
+
+test('agents work on files at the same time, up to the limit, and a failure stops the rest', async () => {
+  const files = Object.fromEntries(Array.from({ length: 6 }, (_, i) => [`f${i}.js`, [`run_step_${i}(input);`]]));
+  let data = { threats: [], actors: [], assets: [], findings: [], reviewed: {}, codeResults: {} };
+  let active = 0;
+  let most = 0;
+  const running = new Set();
+  const counts = [];
+  const ask = async (prompt, schema) => {
+    most = Math.max(most, ++active);
+    await new Promise((r) => setTimeout(r, 5));
+    active--;
+    if (!schema.properties.items) return { reason: 'r', true_claim: true };
+    const line = schema.properties.items.items.properties.line.enum[0];
+    return { items: [{ line, title: line, attack: 'a', why: 'w', fix: 'f', stride: 'Tampering', severity: 'high', actor: 'Outside attacker', asset: 'Application data' }] };
+  };
+  const onStep = (s) => { if (s.done) running.delete(s.agent); else running.add(s.agent); counts.push(running.size); };
+  await llmScan({ ask, files: Object.keys(files), readLines: (f) => files[f], current: () => data, apply: (next) => { data = next; }, agents: 3, onStep });
+  assert.equal(most, 3);
+  assert.equal(Math.max(...counts), 3);
+  assert.equal(running.size, 0);
+  assert.equal(data.findings.length, 6); // no agent overwrote another's results
+  assert.equal(Object.keys(data.codeResults).length, 6);
+  let started = 0;
+  await assert.rejects(pool([1, 2, 3, 4, 5, 6], 2, async (n) => { started++; if (n === 1) throw new Error('down'); await new Promise((r) => setTimeout(r, 5)); }), /down/);
+  assert.equal(started, 2);
+  assert.deepEqual([agentsOf({ agents: 'auto' }), agentsOf({ agents: 'auto', apiUrl: 'https://p' }), agentsOf({ agents: 8 })], [1, 4, 8]);
 });
