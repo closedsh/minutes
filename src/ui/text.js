@@ -89,6 +89,7 @@ const CODES = {
   bar: `1;${fg(16)};48;5;44`, green: fg(114), greenBold: `1;${fg(114)}`, blue: fg(75), purple: fg(177), amber: fg(214), orange: fg(208),
   critical: `1;${fg(203)}`, high: `1;${fg(208)}`, medium: `1;${fg(221)}`, low: `1;${fg(75)}`,
   heatCritical: `${fg(203)};48;5;52`, heatHigh: `${fg(208)};48;5;94`, heatMedium: `${fg(221)};48;5;58`, heatLow: `${fg(245)};48;5;236`,
+  pill: `${fg(252)};48;5;238`,
   criticalBar: `1;${fg(231)};48;5;160`, highBar: `1;${fg(16)};48;5;208`, mediumBar: `1;${fg(16)};48;5;221`, lowBar: `1;${fg(16)};48;5;75`,
   kw: fg(177), str: fg(114), num: fg(215), com: fg(245),
   hot: '48;5;52', hotkw: `${fg(183)};48;5;52`, hotstr: `${fg(157)};48;5;52`, hotnum: `${fg(222)};48;5;52`, hotcom: `${fg(181)};48;5;52`, hotmark: `1;${fg(210)};48;5;52`,

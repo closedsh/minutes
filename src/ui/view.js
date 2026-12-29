@@ -292,7 +292,8 @@ export function frame(state, cols, rowCount) {
   const after = (c) => (c < shown.length - 1 ? ['│', 'frame', { divider: c }] : bar);
 
   // A full-width line with a joint wherever a section divider meets it.
-  const divider = (joint) => [['├' + Array.from({ length: w }, (_, i) => (code.seps.includes(i) ? joint : '─')).join('') + '┤', 'frame']];
+  // Under the section tabs, the chosen one is underlined.
+  const underline = ([from, to]) => [['├' + '─'.repeat(from), 'frame'], ['━'.repeat(to - from), 'teal'], ['─'.repeat(Math.max(0, w - to)) + '┤', 'frame']];
 
   const open = list.filter((r) => r.status === 'open');
   const fileFindings = Object.values(state.data.codeResults ?? {}).flatMap((r) => r.findings);
@@ -310,7 +311,7 @@ export function frame(state, cols, rowCount) {
       state.scanning ? [[`${state.scanning}  `, 'amber']] : counts.length ? counts : state.data.findings.length + fileFindings.length ? [['all triaged ✓  ', 'greenBold']] : [], w)),
     [['├' + '─'.repeat(w) + '┤', 'frame']],
     full([[' ', ''], ...tabs]),
-    ...(code?.bar ? [divider('┬'), full(code.bar), divider('┴'), full(code.path)] : []),
+    ...(code?.bar ? [[['├' + '─'.repeat(w) + '┤', 'frame']], full(code.bar), underline(code.under), full(code.path)] : []),
     rule('├', '┬', '┤'),
   ];
   if (titles) out.push(titles);

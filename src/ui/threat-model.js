@@ -417,19 +417,22 @@ export function modelColumns(data, m, widths, height, fullWidth, tick) {
   const names = [SECTIONS, ['THREATS', 'ENTRY', 'EXIT', 'ACTORS', 'ASSETS', 'DFD', 'FIXES'], ['THR', 'IN', 'OUT', 'ACT', 'AST', 'DFD', 'FIX']];
   // The whole-diagram line is not an element.
   counts[TYPES.indexOf('dfd')] = Math.max(0, counts[TYPES.indexOf('dfd')] - 1);
-  // One cell per section, divided by lines. `seps` marks where the dividers fall.
-  const make = (set) => set.map((name, i) => (i === m.section ? `▸ ${name} ${counts[i]} ` : `  ${name} ${counts[i]} `));
+  // One tab per section: its name and how many it holds. The chosen one is marked and underlined.
+  const make = (set, gap) => set.map((name, i) => [`${i === m.section ? '▸' : ' '}${name}`, ` ${counts[i]} `, gap]);
+  const length = (cells) => cells.reduce((n, [name, badge, gap]) => n + width(name) + 1 + width(badge) + gap.length, 1);
+  const choices = [make(names[0], '   '), make(names[1], '   '), make(names[1], ' '), make(names[2], ' ')];
   // On a very narrow screen the counts go, so every section can still be clicked.
-  const bare = names.at(-1).map((name, i) => `${i === m.section ? '▸' : ' '}${name}`);
-  const fitting = names.find((set) => make(set).join('│').length < fullWidth);
-  const tabs = fitting ? make(fitting) : bare;
-  const seps = [];
-  let at = 0;
-  const bar = tabs.flatMap((text, i) => {
-    const cell = [text, i === m.section ? 'bar' : 'bold', { section: i }];
-    at += width(text);
-    seps.push(at++);
-    return [cell, ['│', 'frame']];
+  const tabs = choices.find((cells) => length(cells) < fullWidth) ?? names[2].map((name, i) => [`${i === m.section ? '▸' : ' '}${name}`, '', '']);
+  const bar = [[' ', '']];
+  let under = [0, 0];
+  let at = 1;
+  tabs.forEach(([name, badge, gap], i) => {
+    const on = i === m.section;
+    const target = { section: i };
+    const long = width(name) + (badge ? 1 + width(badge) : 0);
+    if (on) under = [at, at + long];
+    bar.push([name, on ? 'tealBold' : 'dim', target], ...(badge ? [[' ', '', target], [badge, on ? 'bar' : 'pill', target]] : []), [gap, '']);
+    at += long + gap.length;
   });
 
   let path = [[' PATH  ', 'dim'], ['nothing selected', 'dim']];
@@ -456,10 +459,12 @@ export function modelColumns(data, m, widths, height, fullWidth, tick) {
     const [tag, color, title, sub] = rowOf(data, { type: TYPES[m.section], id });
     const target = { item: i };
     const mark = [on ? '▌' : ' ', 'teal', target];
-    const room = widths[0] - 4 - (tag ? width(tag) + 1 : 0);
+    // Threats are numbered as listed, worst first.
+    const number = m.section === THREAT_SECTION ? `${String(i + 1).padStart(String(ids.length).length)}. ` : '';
+    const room = widths[0] - 4 - number.length - (tag ? width(tag) + 1 : 0);
     // Paths keep their end; other names keep their start.
     const name = width(title) <= room ? title : `${[...title].slice(0, room - 1).join('')}…`;
-    return [[mark, [tag ? `${tag} ` : '', color, target], [name, on ? 'bold' : '', target]], [mark, [`  ${sub}`, 'dim', target]], []];
+    return [[mark, [number, on ? 'bold' : 'dim', target], [tag ? `${tag} ` : '', color, target], [name, on ? 'bold' : '', target]], [mark, [`${' '.repeat(number.length || 2)}${sub}`, 'dim', target]], []];
   });
   if (!ids.length) left.push([['Nothing here yet.', 'dim']]);
 
@@ -492,6 +497,9 @@ export function modelColumns(data, m, widths, height, fullWidth, tick) {
     right.push([], [['PROGRESS', 'brand']], [[`${done.length} of ${all.length} done`, 'green']], [[`${done.filter((f) => f.confirmed).length} confirmed`, 'dim']]);
   }
 
-  const heads = [SECTIONS[m.section], m.form ? 'EDIT' : ref?.type === 'dfd' ? 'DIAGRAM' : `DETAIL${ref && ['threat', 'actor', 'asset'].includes(ref.type) ? `  ${ref.id}` : ''}`, 'LINKED'];
-  return { bar, seps: seps.filter((x) => x < fullWidth), path: fit(path, fullWidth), titles: heads, blocks: [left, middle, right.slice(Math.max(0, chosen - height + 2))] };
+  // The line that stands for the whole diagram is not counted.
+  const skip = m.section === TYPES.indexOf('dfd') ? 1 : 0;
+  const position = ids.length > skip ? Math.min(m.pos[m.section], ids.length - 1) + 1 - skip : 0;
+  const heads = [`${SECTIONS[m.section]}${position ? `  ${position} of ${ids.length - skip}` : ''}`, m.form ? 'EDIT' : ref?.type === 'dfd' ? 'DIAGRAM' : `DETAIL${ref && ['threat', 'actor', 'asset'].includes(ref.type) ? `  ${ref.id}` : ''}`, 'LINKED'];
+  return { bar, under, path: fit(path, fullWidth), titles: heads, blocks: [left, middle, right.slice(Math.max(0, chosen - height + 2))] };
 }
