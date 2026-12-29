@@ -9,7 +9,10 @@ import { load, save } from '../src/store.js';
 import { clean } from '../src/text.js';
 import { render, update, initialState, click, frame } from '../src/view.js';
 import { createMouse } from '../src/mouse.js';
-import { scan } from '../src/scan.js';
+import { redact } from '../src/redact.js';
+import http from 'node:http';
+import { SETTINGS } from '../src/settings.js';
+import { ask as askModel, testConnection } from '../src/model.js';
 import { llmScan } from '../src/llm-scan.js';
 import { runPipeline } from '../src/pipeline.js';
 import { demo, demoFiles } from '../src/demo.js';
@@ -429,28 +432,9 @@ test('file review findings are listed under their threat, and none are lost', ()
   assert.equal(items(state.data, 3).length, 5);
 });
 
-test('scan finds the planted bugs, fills every part, and never repeats a secret', () => {
-  const files = {
-    'app.py': ['import os', 'API_KEY = "sk-live-9f8a7b6c5d4e3f2a1b0c"', 'def search(q):', '    return db.execute("SELECT * FROM t WHERE n = \'%s\'" % q)', 'def ping(host):', '    os.system("ping -c1 " + host)'],
-    'safe.py': ['def add(a, b):', '    return a + b', '# os.system(cmd)', 'PASSWORD = os.environ["PASSWORD"]', 'db.execute("SELECT * FROM t WHERE n = ?", (q,))'],
-    'web.js': ['const m = re.exec(line);', 'el.innerHTML = "";', 'el.innerHTML = req.query.name;'],
-  };
-  const empty = { threats: [], actors: [], assets: [], boundaries: [], findings: [], reviewed: {}, codeResults: {} };
-  const read = (f) => files[f];
-  const { data, found } = scan(empty, Object.keys(files), read);
-  assert.deepEqual(data.findings.map((f) => `${f.rule} ${f.file}:${f.startLine}`), ['hardcoded-secret app.py:2', 'sql-built app.py:4', 'py-shell app.py:6', 'inner-html web.js:3']);
-  assert.equal(found, 4);
-  assert.deepEqual(data.threats.map((t) => t.id), ['T-SQL', 'T-CMD', 'T-SECRET', 'T-XSS']);
-  assert.ok(data.actors.length && data.assets.length);
-  assert.ok(!JSON.stringify(data).includes('9f8a7b'));
-  // Decisions survive a second scan, and a fix is confirmed when the line is gone.
-  data.findings[1] = { ...data.findings[1], fixStatus: 'done' };
-  data.findings[2] = { ...data.findings[2], decision: 'accepted' };
-  files['app.py'][3] = '    return db.execute(SQL, (q,))';
-  const again = scan(data, Object.keys(files), read).data;
-  assert.equal(again.findings.find((f) => f.rule === 'sql-built').confirmed, true);
-  assert.equal(again.findings.find((f) => f.rule === 'py-shell').decision, 'accepted');
-  assert.equal(again.findings.length, 4);
+test('secret values are hidden, placeholders are not', () => {
+  assert.equal(redact('API_KEY = "sk-live-9f8a7b6c5d4e3f2a1b0c"'), 'API_KEY = "[hidden]"');
+  assert.equal(redact('PASSWORD = os.environ["PASSWORD"]'), 'PASSWORD = os.environ["PASSWORD"]');
 });
 
 test('the model loop goes on until nothing is left, keeping only confirmed claims on real lines', async () => {
@@ -471,10 +455,6 @@ test('the model loop goes on until nothing is left, keeping only confirmed claim
   assert.deepEqual(stats.review, { proposed: 1, kept: 0 });
   assert.deepEqual(data.findings.map((f) => f.startLine), [2, 3, 4, 5, 6, 7]);
   assert.equal((await run()).files, 0);
-  // A rule scan afterwards keeps what the model found.
-  const after = scan(data, Object.keys(files), (f) => files[f]).data;
-  assert.equal(after.findings.filter((f) => f.by === 'model').length, 6);
-  assert.equal((await llmScan({ ask, files: Object.keys(files), readLines: (f) => files[f], current: () => after, apply: () => {} })).files, 0);
 });
 
 test('scan progress shows the file, step and prompt on the chat tab', () => {
@@ -487,7 +467,8 @@ test('scan progress shows the file, step and prompt on the chat tab', () => {
 
 test('the pipeline goes design, graph, assets, actors, then threats that use them', async () => {
   const files = { 'a.js': ['const b = require("./b");', 'run(req.query.cmd);'], 'b.js': ['module.exports = (x) => eval(x);'] };
-  let data = scan({ threats: [], actors: [], assets: [], boundaries: [], findings: [], reviewed: {}, codeResults: {} }, Object.keys(files), (f) => files[f]).data;
+  const old = { id: 'T-SQL', title: 'old pattern result', actors: ['A1'], assets: ['D1'], files: ['a.js'] };
+  let data = { threats: [old], actors: [], assets: [], boundaries: [], reviewed: {}, codeResults: {}, findings: [{ rule: 'sql', threatId: 'T-SQL', file: 'a.js', startLine: 1, decision: null }] };
   const seen = [];
   const ask = async (prompt, schema, ...extra) => {
     assert.equal(extra.length, 0); // the real client reads a third argument as an abort signal
@@ -496,7 +477,6 @@ test('the pipeline goes design, graph, assets, actors, then threats that use the
     if (p.overview) return { overview: 'A command runner.', components: [], entry_points: ['web'], data_stores: [], external_services: [], trust_boundaries: ['web > app'] };
     if (p.assets) return { assets: [{ name: 'The host', sensitivity: 'high', location: 'server' }] };
     if (p.actors) return { actors: [{ name: 'Web user', goal: 'run code', access: 'the site', skill: 'Low' }] };
-    if (p.actor) return { actor: 'Web user', asset: 'The host' };
     if (!p.items) return { reason: 'r', true_claim: true };
     const f = p.items.items.properties;
     assert.match(prompt, /^Project: A command runner\./);
@@ -515,4 +495,32 @@ test('the pipeline goes design, graph, assets, actors, then threats that use the
   stages.length = 0;
   await run();
   assert.deepEqual(stages, []); // nothing changed, so nothing is asked again
+});
+
+test('with a URL the model is that proxy, the key goes only there, and answers are forced into shape', async () => {
+  const seen = [];
+  const server = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => { body += c; });
+    req.on('end', () => {
+      seen.push([req.url, req.headers.authorization, body && JSON.parse(body)]);
+      if (req.url === '/v1/models') return res.end(JSON.stringify({ data: [{ id: 'good-model' }] }));
+      const sent = JSON.parse(body);
+      if (sent.model !== 'good-model') { res.statusCode = 404; return res.end('unknown model, key k-123'); }
+      if (sent.response_format) { res.statusCode = 400; return res.end('response_format not supported'); }
+      res.end(`data: ${JSON.stringify({ choices: [{ delta: { content: 'Sure:\\n```json\\n{"items": [{"severity": "HIGH"}]}\\n```' } }] })}\n\ndata: [DONE]\n\n`);
+    });
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const prefs = { apiUrl: `http://127.0.0.1:${server.address().port}/v1`, apiKey: 'k-123', customModel: 'good-model', model: 'x' };
+  const schema = { type: 'object', properties: { items: { type: 'array', items: { type: 'object', properties: { severity: { type: 'string', enum: ['high'] }, title: { type: 'string' } } } } } };
+  assert.deepEqual(await askModel('q', schema, undefined, undefined, prefs), { items: [{ severity: 'high', title: '' }] });
+  assert.ok(seen.every(([url, auth]) => url === '/v1/chat/completions' && auth === 'Bearer k-123'));
+  assert.equal((await testConnection(prefs)).ok, true);
+  const bad = await testConnection({ ...prefs, customModel: 'nope' });
+  assert.match(bad.text, /404.*\[key\].*good-model/);
+  server.close();
+  const state = update({ ...initialState(demo), tab: 6, setting: SETTINGS.findIndex((s) => s.key === 'test') }, 'return');
+  assert.deepEqual(state.pending, { type: 'test' });
+  assert.match(render({ ...state, test: { ok: true, text: 'Proxy works' } }, 100, 30).join('\n'), /run test[\s\S]*✓ Proxy works/);
 });

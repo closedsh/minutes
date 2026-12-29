@@ -5,11 +5,11 @@ import os from 'node:os';
 import path from 'node:path';
 
 export const SETTINGS = [
-  { key: 'model', label: 'Model', values: ['claude-opus-5-6', 'claude-sonnet-5-6', 'claude-haiku-5-5', 'claude-fable-5-2'],
-    help: 'Used by chat, model and review. Price per million tokens, in / out: Opus $4 / $20, Sonnet $2 / $10, Haiku $0.10 / $0.50 (more for long prompts), Fable $8 / $40.' },
-  { key: 'customModel', label: 'Custom model ID', type: 'text', help: 'If set, this is used instead of Model. For a gateway that names models differently. Empty to remove.' },
-  { key: 'apiUrl', label: 'API URL', type: 'text', help: 'Empty means Anthropic. Otherwise an address that speaks the Anthropic Messages API (https, or http on this computer). Your code and the key below are sent there.' },
-  { key: 'apiKey', label: 'API key', type: 'secret', help: 'Empty means ANTHROPIC_API_KEY or your ant login. A custom API URL needs a key here. Saved as plain text, readable only by you.' },
+  { key: 'model', label: 'Model', values: ['claude-opus-5-6', 'claude-sonnet-5-6', 'claude-haiku-5-5', 'claude-fable-5-2'], help: 'Used with a proxy when Proxy model name is empty. Not used by the local model.' },
+  { key: 'customModel', label: 'Proxy model name', type: 'text', help: 'The model to ask for, as your proxy names it. If empty, Model below is used.' },
+  { key: 'apiUrl', label: 'Proxy URL', type: 'text', help: 'Empty means the local model. Otherwise a LiteLLM proxy, such as http://localhost:4000 (https, or http on this computer only). Your code and the key below are sent there.' },
+  { key: 'apiKey', label: 'Proxy key', type: 'secret', help: 'Only a key typed here is sent. Saved as plain text, readable only by you.' },
+  { key: 'test', label: 'Test connection', type: 'action', persist: false, help: 'Press Enter to send one short question to the proxy, or to the local model if no URL is set.' },
   { key: 'effort', label: 'Thinking effort', values: ['low', 'medium', 'high', 'xhigh'], help: 'Higher thinks longer and uses more tokens.' },
   { key: 'steps', label: 'Steps per reply', values: [10, 25, 50], help: 'How many rounds of file reading one chat reply, or one subagent, may take.' },
   { key: 'subagents', label: 'Subagents', values: [true, false], help: 'Lets chat hand separate tasks to helpers that run side by side. Each one uses its own tokens.' },

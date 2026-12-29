@@ -48,6 +48,7 @@ export function initialState(data) {
 // Moves a choice to its next or previous value, or starts typing into a text setting.
 function change(state, i, step) {
   const { key, values, type } = SETTINGS[i];
+  if (type === 'action') return { ...state, setting: i, pending: { type: 'test' } };
   // A secret starts empty, so it is retyped whole and never shown.
   if (!values) return { ...state, setting: i, edit: { key, value: type === 'secret' ? '' : state.settings[key], error: '', pasting: false } };
   const value = values[(values.indexOf(state.settings[key]) + step + values.length) % values.length];
@@ -163,7 +164,7 @@ export function selectedFinding(state) {
 
 function settingsLines(state, w) {
   const lines = [heading('SETTINGS', 'brand'), []];
-  if (state.local) lines.push(...para('The model is fixed to local Qwen for now, so the model, API and thinking settings are not used.', w, 'amber'), []);
+  if (state.local) lines.push(...para(state.settings.apiUrl ? `Using the proxy at ${state.settings.apiUrl}. Code you scan or ask about is sent there.` : 'Using the local model through Ollama. Set a Proxy URL to use a LiteLLM proxy instead.', w, 'amber'), []);
   let at = 0;
   SETTINGS.forEach((s, i) => {
     const on = i === state.setting;
@@ -174,6 +175,8 @@ function settingsLines(state, w) {
       let typed = s.type === 'secret' ? '•'.repeat([...state.edit.value].length) : state.edit.value;
       while (width(typed) > Math.max(4, w - 24)) typed = [...typed].slice(1).join('');
       field = [[' ', ''], [typed, 'bold'], [' ', 'cursor']];
+    } else if (s.type === 'action') {
+      field = [[' [ run test ] ', on ? 'bar' : 'teal', target]];
     } else {
       const value = state.settings[s.key];
       const text = show(s, value);
@@ -181,6 +184,7 @@ function settingsLines(state, w) {
     }
     if (on) at = lines.length;
     lines.push([[on ? '▌ ' : '  ', 'teal', target], [s.label.padEnd(18), on ? 'bold' : '', target], ...field]);
+    if (s.type === 'action' && state.test) lines.push(...para(`${state.test.ok === undefined ? '…' : state.test.ok ? '✓' : '✗'} ${state.test.text}`, w - 4, state.test.ok === undefined ? 'amber' : state.test.ok ? 'green' : 'critical').map((l) => [['    ', ''], ...l]));
   });
   const help = [[], ...(state.edit?.error ? para(state.edit.error, w, 'critical') : []),
     ...para(SETTINGS[state.setting].help, w, 'dim')];

@@ -1,9 +1,9 @@
 // The model's work, in the order a person would threat model: design, code graph, assets,
 // attackers, then threats and code review. Each step is given what the earlier ones found.
 import { buildGraph, mermaid, isSource } from './graph.js';
-import { ACTORS, ASSETS, redact } from './rules.js';
+import { redact } from './redact.js';
 import { hashOf } from './code-review.js';
-import { llmScan, shape, object, oneOf, text } from './llm-scan.js';
+import { llmScan, shape, object, oneOf, text, ACTORS, ASSETS } from './llm-scan.js';
 
 export const STEPS = ['design (HLD)', 'code graph', 'assets', 'threat actors', 'threats', 'code review'];
 const MAX_FILES = 30;
@@ -97,30 +97,22 @@ function install(data, made) {
   return { ...data, hld: made.hld, boundaries: made.boundaries.length ? made.boundaries : data.boundaries, actors: merge(data.actors, made.actors), assets: merge(data.assets, made.assets) };
 }
 
-// Points the rule threats at the actors and assets of this project instead of the generic ones.
-async function assignRuleThreats({ ask, current, apply, actors, assets, onStep, signal }) {
-  const generic = new Set([...ACTORS, ...ASSETS].map((x) => x.id));
-  for (const threat of current().threats.filter((t) => t.id.startsWith('T-') && [...t.actors, ...t.assets].some((id) => generic.has(id)))) {
-    signal?.throwIfAborted();
-    onStep({ stage: 5, pass: STEPS[4], doing: `who and what: ${threat.title}`, n: 0, total: 0, file: '', round: 0 });
-    try {
-      const pick = await request(ask, `Threat: ${threat.title} in ${threat.files.join(', ')}. ${threat.description}\nWhich actor would carry it out, and which asset is at risk?`,
-        object({ actor: oneOf(actors.map((a) => a.name)), asset: oneOf(assets.map((a) => a.name)) }), { actor: actors.map((a) => a.name).join(' | '), asset: assets.map((a) => a.name).join(' | ') });
-      const actor = actors.find((a) => a.name === pick.actor);
-      const asset = assets.find((a) => a.name === pick.asset);
-      if (actor && asset) apply({ ...current(), threats: current().threats.map((t) => (t.id === threat.id ? { ...t, actors: [actor.id], assets: [asset.id] } : t)) });
-    } catch (err) {
-      if (!(err instanceof SyntaxError)) throw err;
-    }
-  }
-  // Generic entries that nothing points at any more are dropped.
-  const used = new Set(current().threats.flatMap((t) => [...t.actors, ...t.assets]));
-  const keep = (x) => !generic.has(x.id) || used.has(x.id);
-  apply({ ...current(), actors: current().actors.filter(keep), assets: current().assets.filter(keep) });
+// Earlier versions also scanned with fixed patterns. Those results go, except ones you acted on.
+function dropPatternResults(data) {
+  const old = data.findings.filter((f) => f.rule && !f.decision && (f.fixStatus ?? 'todo') === 'todo');
+  if (!old.length && !data.threats.some((t) => t.id.startsWith('T-'))) return data;
+  const findings = data.findings.filter((f) => !old.includes(f));
+  const threats = data.threats.filter((t) => !t.id.startsWith('T-') || findings.some((f) => f.threatId === t.id));
+  const used = new Set(threats.flatMap((t) => [...t.actors, ...t.assets]));
+  const keep = (x) => !/^[AD]\d$/.test(x.id) || used.has(x.id);
+  return { ...data, findings, threats, actors: data.actors.filter(keep), assets: data.assets.filter(keep) };
 }
 
 export async function runPipeline({ ask, files, readLines, current, apply, onStep = () => {}, onEvent = () => {}, force = false, signal, model = '' }) {
-  // Files the rules already flagged come first, in case there are too many for one run.
+  const cleaned = dropPatternResults(current());
+  if (cleaned !== current()) apply(cleaned);
+
+  // Files that already have findings come first, in case there are too many for one run.
   const flagged = new Set(current().findings.map((f) => f.file));
   const source = files.filter(isSource).sort((a, b) => flagged.has(b) - flagged.has(a));
   const picked = source.slice(0, MAX_FILES);
@@ -132,7 +124,6 @@ export async function runPipeline({ ask, files, readLines, current, apply, onSte
     made.hld.stamp = stamp;
     graph = made.graph;
     apply(install(current(), made));
-    await assignRuleThreats({ ask, current, apply, actors: made.actors, assets: made.assets, onStep, signal });
   }
 
   const { hld } = current();

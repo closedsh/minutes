@@ -317,7 +317,7 @@ function detail(data, ref, w, chosen) {
 
   if (ref.type === 'threat') {
     para(item.title, 'bold');
-    badge(item.severity, item.id === UNMAPPED ? item.stride : `${item.stride} · ${item.id}${item.id.startsWith('M-') ? ' · by model' : item.id.startsWith('T-') ? ' · by rule' : ''}`);
+    badge(item.severity, item.id === UNMAPPED ? item.stride : `${item.stride} · ${item.id}${item.id.startsWith('M-') ? ' · by model' : ''}`);
     out.push([]);
     para(item.description);
     const found = findingsIn(data, ref.id);
@@ -334,7 +334,7 @@ function detail(data, ref, w, chosen) {
       if (on) {
         para(f.why, '', '  ');
         para(`Evidence: ${f.evidence}`, 'dim', '  ');
-        if (f.note) para(`Qwen note (may be wrong): ${f.note}`, 'purple', '  ');
+        if (f.note) para(`Why the model kept it (may be wrong): ${f.note}`, 'purple', '  ');
         para(`Fix: ${f.fix}`, 'green', '  ');
       }
       out.push([]);

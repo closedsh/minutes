@@ -16,9 +16,11 @@ minutes              # in any project: open the app, then type /scan
 minutes scan         # scan and write reports only
 ```
 
-The model is fixed for now: `qwen2.5-coder:7b` (`ollama pull qwen2.5-coder:7b`), run by Ollama, which is started for you. No code leaves your computer.
+The model is fixed for now: `qwen2.5-coder:7b` (`ollama pull qwen2.5-coder:7b`), run by Ollama, which is started for you. No code leaves your computer unless you set a proxy.
 
-`/scan` works in steps (`src/pipeline.js`): high level design, code graph, assets, threat actors, threats, code review. Each step is told what the earlier ones found, and the design is saved as `hld-*.md` on ARTIFACTS. For threats (`src/llm-scan.js`) the model proposes threats chunk by chunk, may only point at lines that exist, and checks each claim a second time. Each chunk is asked again, without the lines already raised, until nothing is left; code review then runs the same loop over the other lines. Code rules (`src/rules.js`) run too, as a safety net; each threat is marked `by model` or `by rule`. A local model misses bugs and invents others, so treat its threats as leads. Rules catch common mistakes only, so no findings does not mean safe. Results go to `.harness/` in the project; add it to `.gitignore`.
+To use a **LiteLLM proxy** instead, set `Proxy URL` (e.g. `http://localhost:4000`), `Proxy key` and `Proxy model name` on SETTINGS, then run **Test connection**. Ollama is then not used.
+
+`/scan` works in steps (`src/pipeline.js`): high level design, code graph, assets, threat actors, threats, code review. Each step is told what the earlier ones found, and the design is saved as `hld-*.md` on ARTIFACTS. For threats (`src/llm-scan.js`) the model proposes threats chunk by chunk, may only point at lines that exist, and checks each claim a second time. Each chunk is asked again, without the lines already raised, until nothing is left; code review then runs the same loop over the other lines. There is no pattern scanner: everything comes from the model, which reads only JavaScript, TypeScript and Python. A local model misses bugs and invents others, so treat its findings as leads, and no findings does not mean safe. Results go to `.harness/` in the project; add it to `.gitignore`.
 
 The sections below also describe the earlier Claude setup, which is not used at the moment.
 
