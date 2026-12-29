@@ -103,6 +103,7 @@ function transcript(chat, w) {
   return out;
 }
 
+import { logoLines } from './logo.js';
 const SPIN = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏';
 
 // Where a scan has got to, with a line for every agent at work.
@@ -142,5 +143,13 @@ export function chatLines(chat, w, h, { model, tick = 0, local, progress }) {
   const end = lines.length - chat.scroll;
   const visible = lines.slice(Math.max(0, end - room), end);
   while (visible.length < room) visible.push([]);
+  // Until the first question or scan, the space above the notes holds the logo.
+  const landing = !progress && !chat.log.some((entry) => entry.kind !== 'note');
+  const free = room - lines.length;
+  const logo = landing && inner >= 30 ? logoLines(inner, free) : null;
+  if (logo) {
+    const top = Math.floor((free - logo.length) / 2);
+    return [...Array(top).fill([]), ...logo, ...Array(free - logo.length - top).fill([]), ...lines, ...box];
+  }
   return [...visible, ...box];
 }

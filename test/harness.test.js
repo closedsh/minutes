@@ -573,3 +573,16 @@ test('by default an agent asks about a file once and moves on', async () => {
   await llmScan({ ask, files: Object.keys(files), readLines: (f) => files[f], current: () => data, apply: (next) => { data = next; } });
   assert.equal(asked, 2); // one for threats, one for code review
 });
+
+test('the opening screen shows the clock until you start, and drops it when there is no room', () => {
+  const state = initialState(demo);
+  state.chat.log.push({ kind: 'note', text: 'Type /scan to scan this folder.' });
+  for (const [w, h] of [[40, 14], [80, 24], [140, 40]]) {
+    const out = render(state, w, h);
+    for (const line of out) assert.equal([...line].length, w);
+    assert.equal(out.join('\n').includes('minutes_'), h >= 24);
+  }
+  assert.match(render(state, 100, 30).join('\n'), /▄[\s\S]*minutes_[\s\S]*Type \/scan/);
+  state.chat.log.push({ kind: 'user', text: 'hello' });
+  assert.ok(!render(state, 100, 30).join('\n').includes('minutes_'));
+});

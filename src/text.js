@@ -79,7 +79,7 @@ export function wrap(s, w) {
 const fg = (n) => `38;5;${n}`;
 const CODES = {
   cursor: '7', dim: fg(245), bold: '1', frame: fg(61), brand: `1;${fg(213)}`, teal: fg(44), tealBold: `1;${fg(44)}`,
-  bar: `1;${fg(16)};48;5;44`, green: fg(114), greenBold: `1;${fg(114)}`, blue: fg(75), purple: fg(177), amber: fg(214),
+  bar: `1;${fg(16)};48;5;44`, green: fg(114), greenBold: `1;${fg(114)}`, blue: fg(75), purple: fg(177), amber: fg(214), orange: fg(208),
   critical: `1;${fg(203)}`, high: `1;${fg(208)}`, medium: `1;${fg(221)}`, low: `1;${fg(75)}`,
   criticalBar: `1;${fg(231)};48;5;160`, highBar: `1;${fg(16)};48;5;208`, mediumBar: `1;${fg(16)};48;5;221`, lowBar: `1;${fg(16)};48;5;75`,
   kw: fg(177), str: fg(114), num: fg(215), com: fg(245),
