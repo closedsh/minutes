@@ -14,7 +14,7 @@ import { listModels, listAddress } from '../src/model/model.js';
 import { pickerKey, openList, matches, fuzzy } from '../src/ui/model-picker.js';
 import { createModelChat, withoutMarkers } from '../src/model/model.js';
 import { runTool } from '../src/model/tools.js';
-import { inView } from '../src/ui/text.js';
+import { inView, paint } from '../src/ui/text.js';
 import { dividerAt, dragDivider, sizeKey, columnsOf, redraw, render, update, initialState, click, frame, selectedText } from '../src/ui/view.js';
 import { createMouse } from '../src/ui/mouse.js';
 import { redact } from '../src/shared/redact.js';
@@ -1012,4 +1012,19 @@ test('tool markers leaked into a reply are not shown', () => {
   const run = (pieces) => { let out = ''; const say = withoutMarkers((t) => (out += t)); pieces.forEach(say); say.end(); return out; };
   assert.equal(run(['I will check.\n\n<', '｜DSML｜function_calls', '>more']), 'I will check.\n\n');
   assert.equal(run(['a <', 'b> and x <']), 'a <b> and x <');
+});
+
+test('bold, selection style, colour and spacing can be chosen', () => {
+  const line = [['a', 'bar'], ['b', 'bold'], ['c', 'teal']];
+  assert.equal(paint(line, true, {}), '\x1b[1;38;5;16;48;5;44ma\x1b[0m\x1b[1mb\x1b[0m\x1b[38;5;44mc\x1b[0m');
+  assert.equal(paint(line, true, { bold: false, highlight: 'underline', accent: 'orange' }), '\x1b[4;38;5;208ma\x1b[0mb\x1b[38;5;208mc\x1b[0m');
+  assert.equal(paint(line, true, { highlight: 'reverse' }).slice(0, 6), '\x1b[1;7m');
+  assert.equal(paint(line, false, { highlight: 'reverse' }), 'abc');
+  const rows = (spacing) => {
+    const tab = update(initialState(demo), '2');
+    const text = frame({ ...tab, settings: { ...tab.settings, spacing } }, 140, 40).map((l) => l.map(([t]) => t).join(''));
+    const at = (n) => text.findIndex((l) => l.includes(`${n}. `));
+    return at(2) - at(1);
+  };
+  assert.deepEqual([rows('comfortable'), rows('compact')], [3, 2]);
 });

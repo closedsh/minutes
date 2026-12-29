@@ -261,10 +261,11 @@ export function frame(state, cols, rowCount) {
   const list = rows(state.data);
   let blocks;
   let code;
+  const compact = state.settings.spacing === 'compact';
   if (state.tab === GRAPHS) state.data.flaggedFiles = () => worstByFile(state.data);
   if (PANEL[state.tab]) {
-    if (state.tab === THREATS) code = modelColumns(state.data, state.tm, three, height, w, state.tick);
-    else if (state.tab === CODE) code = codeColumns(state.data, state.code, three, height, state.tick);
+    if (state.tab === THREATS) code = modelColumns(state.data, state.tm, three, height, w, state.tick, compact);
+    else if (state.tab === CODE) code = codeColumns(state.data, state.code, three, height, state.tick, compact);
     else if (state.tab === GRAPHS) code = graphColumns(state.data, state.graphs, three, height);
     else code = artifactColumns(state.data, state.art, narrow ? [w, w] : widths, height);
     blocks = shown.map((c) => code.blocks[c]);
@@ -291,9 +292,12 @@ export function frame(state, cols, rowCount) {
   // A line between two columns can be dragged.
   const after = (c) => (c < shown.length - 1 ? ['│', 'frame', { divider: c }] : bar);
 
-  // A full-width line with a joint wherever a section divider meets it.
-  // Under the section tabs, the chosen one is underlined.
-  const underline = ([from, to]) => [['├' + '─'.repeat(from), 'frame'], ['━'.repeat(to - from), 'teal'], ['─'.repeat(Math.max(0, w - to)) + '┤', 'frame']];
+  // The line under a row of tabs, heavier beneath the chosen one. A column that starts there still joins it.
+  const underline = ([from, to], [[line]] = [['├' + '─'.repeat(w) + '┤']]) => [
+    [line.slice(0, from + 1), 'frame'],
+    [line.slice(from + 1, to + 1).replaceAll('─', '━').replaceAll('┬', '┯'), 'teal'],
+    [line.slice(to + 1), 'frame'],
+  ];
 
   const open = list.filter((r) => r.status === 'open');
   const fileFindings = Object.values(state.data.codeResults ?? {}).flatMap((r) => r.findings);
@@ -301,7 +305,12 @@ export function frame(state, cols, rowCount) {
     const n = [...open.map((r) => r.finding), ...fileFindings.filter((f) => !f.decision)].filter((f) => f.severity === s).length;
     return n ? [[`${n} ${SHORT[s]}`, s], ['  ', '']] : [];
   });
-  const tabs = tabLabels(w).flatMap((label, i) => [[label, i === state.tab ? 'bar' : 'dim', { tab: i }], [' ', '']]);
+  const labels = tabLabels(w);
+  const tabs = labels.flatMap((label, i) => [[i === state.tab ? label.replace(/^ /, '▸') : label, i === state.tab ? 'tealBold' : 'dim', { tab: i }], [' ', '']]);
+  // Where the chosen tab's name is, without the padding around it.
+  const start = 1 + labels.slice(0, state.tab).reduce((n, label) => n + width(label) + 1, 0);
+  const lead = labels[state.tab].length - labels[state.tab].trimStart().length;
+  const chosen = [start + Math.max(0, lead - 1), start + lead + width(labels[state.tab].trim())];
   const names = code?.titles ?? null;
   const titles = names && [bar, ...shown.flatMap((c, i) => [...fit([[` ${names[c]} `, c === column ? 'bar' : 'tealBold', { column: c }]], widths[i]), after(i)])];
 
@@ -311,8 +320,7 @@ export function frame(state, cols, rowCount) {
       state.scanning ? [[`${state.scanning}  `, 'amber']] : counts.length ? counts : state.data.findings.length + fileFindings.length ? [['all triaged ✓  ', 'greenBold']] : [], w)),
     [['├' + '─'.repeat(w) + '┤', 'frame']],
     full([[' ', ''], ...tabs]),
-    ...(code?.bar ? [[['├' + '─'.repeat(w) + '┤', 'frame']], full(code.bar), underline(code.under), full(code.path)] : []),
-    rule('├', '┬', '┤'),
+    ...(code?.bar ? [underline(chosen), full(code.bar), underline(code.under), full(code.path), rule('├', '┬', '┤')] : [underline(chosen, rule('├', '┬', '┤'))]),
   ];
   if (titles) out.push(titles);
   if (titles && code?.bar) out.push(rule('├', '┼', '┤'));
@@ -350,7 +358,7 @@ export function render(state, cols, rowCount, { color = false } = {}) {
     for (const { y, first, last } of rangesOf(plain(lines), state.selection.from, state.selection.to)) lines[y - 1] = mark(lines[y - 1], first, last);
   }
   // A selection is shown even with colours off.
-  return lines.map((line) => (color || !state.selection ? paint(line, color) : line.map(([t, style]) => (style === 'selected' ? paint([[t, style]]) : t)).join('')));
+  return lines.map((line) => (color || !state.selection ? paint(line, color, state.settings) : line.map(([t, style]) => (style === 'selected' ? paint([[t, style]]) : t)).join('')));
 }
 
 const plain = (lines) => lines.map((line) => line.map(([t]) => t).join(''));

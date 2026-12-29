@@ -1,6 +1,6 @@
 {
   "name": "minutes",
-  "version": "0.51.0",
+  "version": "0.53.0",
   "description": "Threat model and secure code review harness with a three-column terminal screen",
   "type": "module",
   "bin": {

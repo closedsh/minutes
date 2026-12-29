@@ -144,6 +144,11 @@ When you save the key, minutes shows the models of your proxy. Choose one. Type 
 
 ![Settings](assets/16-settings.png)
 
+## Appearance
+
+In SETTINGS you can set **Bold text**, **Selection style**, **Highlight colour**, **List spacing**, **Colours** and **Mouse**.
+The font and its size are settings of your terminal, not of minutes.
+
 ## Optional tools
 
 | Tool | Purpose | Install |

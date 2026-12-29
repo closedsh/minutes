@@ -95,6 +95,22 @@ const CODES = {
   hot: '48;5;52', hotkw: `${fg(183)};48;5;52`, hotstr: `${fg(157)};48;5;52`, hotnum: `${fg(222)};48;5;52`, hotcom: `${fg(181)};48;5;52`, hotmark: `1;${fg(210)};48;5;52`,
 };
 
-export function paint(spans, color = true) {
-  return spans.map(([text, style]) => (color && CODES[style] && text ? `\x1b[${CODES[style]}m${text}\x1b[0m` : text)).join('');
+const ACCENTS = { teal: 44, blue: 75, purple: 177, green: 114, orange: 208 };
+
+// The codes as you have chosen them in SETTINGS.
+const themes = new Map();
+function codesFor({ bold = true, highlight = 'filled', accent = 'teal' } = {}) {
+  const key = `${bold} ${highlight} ${accent}`;
+  if (!themes.has(key)) {
+    const n = ACCENTS[accent] ?? ACCENTS.teal;
+    const bar = { filled: `1;${fg(16)};48;5;${n}`, underline: `1;4;${fg(n)}`, reverse: '1;7' }[highlight];
+    const codes = { ...CODES, teal: fg(n), tealBold: `1;${fg(n)}`, ...(bar && { bar }) };
+    themes.set(key, bold ? codes : Object.fromEntries(Object.entries(codes).map(([name, code]) => [name, code.replace(/^1(;|$)/, '')])));
+  }
+  return themes.get(key);
+}
+
+export function paint(spans, color = true, theme) {
+  const codes = codesFor(theme);
+  return spans.map(([text, style]) => (color && codes[style] && text ? `\x1b[${codes[style]}m${text}\x1b[0m` : text)).join('');
 }

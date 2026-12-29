@@ -16,11 +16,15 @@ export const SETTINGS = [
   { key: 'agents', label: 'Scan agents', values: ['auto', 1, 2, 4, 8], help: 'How many files or alerts are worked on at once. auto is 4 with a proxy and 1 for the local model, which answers one request at a time.' },
   { key: 'codeql', label: 'CodeQL', values: [true, false], help: 'Builds a CodeQL database and runs its security queries in a scan. GitHub’s licence limits this on code that is not open source.' },
   { key: 'session', label: 'Session name', type: 'text', persist: false, help: 'Shown at the bottom. Lasts until you quit. /rename in Chat does the same.' },
+  { key: 'bold', label: 'Bold text', values: [true, false], help: 'Off draws everything in the normal weight. The font and its size are set in your terminal.' },
+  { key: 'highlight', label: 'Selection style', values: ['filled', 'underline', 'reverse'], help: 'How the chosen tab, row or button is marked.' },
+  { key: 'accent', label: 'Highlight colour', values: ['teal', 'blue', 'purple', 'green', 'orange'], help: 'The colour of selections and key names.' },
+  { key: 'spacing', label: 'List spacing', values: ['comfortable', 'compact'], help: 'compact removes the blank lines between threats and findings, so more fit. The font and its size are set in your terminal.' },
   { key: 'color', label: 'Colours', values: [true, false], help: 'NO_COLOR=1 turns colours off regardless.' },
   { key: 'mouse', label: 'Mouse', values: [true, false], help: 'On: click, scroll, and drag to copy. Off: your terminal selects text itself.' },
 ];
 
-export const DEFAULTS = { model: 'claude-opus-5-6', customModel: '', apiUrl: '', apiKey: '', effort: 'high', steps: 25, subagents: true, agents: 'auto', codeql: true, session: 'untitled', color: true, mouse: true };
+export const DEFAULTS = { model: 'claude-opus-5-6', customModel: '', apiUrl: '', apiKey: '', effort: 'high', steps: 25, subagents: true, agents: 'auto', codeql: true, session: 'untitled', color: true, mouse: true, bold: true, highlight: 'filled', accent: 'teal', spacing: 'comfortable' };
 
 // Returns the value to store, or throws with a message for the user.
 export function checkValue(key, raw) {

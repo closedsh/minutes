@@ -409,7 +409,7 @@ function formLines(form, data, w) {
 }
 
 // The section bar, the attack path, and the three columns.
-export function modelColumns(data, m, widths, height, fullWidth, tick) {
+export function modelColumns(data, m, widths, height, fullWidth, tick, compact = false) {
   const ids = items(data, m.section);
   const ref = selected(data, m);
 
@@ -448,10 +448,10 @@ export function modelColumns(data, m, widths, height, fullWidth, tick) {
     })];
   }
 
-  const perItem = 3;
+  const perItem = compact ? 2 : 3;
   const choice = Math.max(0, Math.min(m.pos[m.section], ids.length - 1));
   m.tops ??= {};
-  const top = (m.tops[m.section] = inView(m.tops[m.section], choice, choice + 1, Math.max(1, Math.floor((height + 1) / perItem)), ids.length)); // the last one needs no gap under it
+  const top = (m.tops[m.section] = inView(m.tops[m.section], choice, choice + 1, Math.max(1, Math.floor((height + perItem - 2) / perItem)), ids.length)); // the last one needs no gap under it
   // Only the items that fit: working out a row searches the threats and findings.
   const left = ids.slice(top, top + Math.ceil(height / perItem) + 1).flatMap((id, n) => {
     const i = top + n;
@@ -464,7 +464,7 @@ export function modelColumns(data, m, widths, height, fullWidth, tick) {
     const room = widths[0] - 4 - number.length - (tag ? width(tag) + 1 : 0);
     // Paths keep their end; other names keep their start.
     const name = width(title) <= room ? title : `${[...title].slice(0, room - 1).join('')}…`;
-    return [[mark, [number, on ? 'bold' : 'dim', target], [tag ? `${tag} ` : '', color, target], [name, on ? 'bold' : '', target]], [mark, [`${' '.repeat(number.length || 2)}${sub}`, 'dim', target]], []];
+    return [[mark, [number, on ? 'bold' : 'dim', target], [tag ? `${tag} ` : '', color, target], [name, on ? 'bold' : '', target]], [mark, [`${' '.repeat(number.length || 2)}${sub}`, 'dim', target]], ...(compact ? [] : [[]])];
   });
   if (!ids.length) left.push([['Nothing here yet.', 'dim']]);
 

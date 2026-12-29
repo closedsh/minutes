@@ -96,7 +96,7 @@ export function codeKey(data, before, key) {
 }
 
 // The three columns: findings, files and code, details.
-export function codeColumns(data, code, widths, height, tick) {
+export function codeColumns(data, code, widths, height, tick, compact = false) {
   Object.assign(code, resolve(data, code));
   const files = data.files ?? [];
   const file = current(data, code);
@@ -132,8 +132,9 @@ export function codeColumns(data, code, widths, height, tick) {
     const [label, style] = STATUS[f.decision ?? 'open'];
     // An open finding that has been validated shows the verdict in place of "open".
     const state = !f.decision && f.verdict ? [`● ${f.verdict}`, f.verdict === 'confirmed' ? 'green' : 'amber'] : [label, style];
-    left.push([mark, [` ${f.file.split('/').at(-1)}:${f.startLine}  `, 'dim', target], [...state, target]], []);
-    if (on) to = left.length - 1;
+    left.push([mark, [` ${f.file.split('/').at(-1)}:${f.startLine}  `, 'dim', target], [...state, target]]);
+    if (on) to = left.length;
+    if (!compact) left.push([]);
   });
   if (!all.length) left.push([['No findings yet.', 'dim']], [['Pick a file and press r.', 'dim']]);
 
