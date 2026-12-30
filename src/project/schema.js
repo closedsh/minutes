@@ -11,8 +11,8 @@ const threat = {
   description: z.string(),
   files: z.array(z.string()),
 };
-const actor = z.object({ id: z.string(), name: z.string(), goal: z.string(), access: z.string(), skill: z.string() });
-const asset = z.object({ id: z.string(), name: z.string(), sensitivity: z.string(), location: z.string() });
+const actor = z.object({ id: z.string(), name: z.string(), goal: z.string(), access: z.string(), skill: z.string(), why: z.string().optional() });
+const asset = z.object({ id: z.string(), name: z.string(), sensitivity: z.string(), location: z.string(), why: z.string().optional() });
 
 // What the model is asked to produce.
 export const ThreatModel = z.object({
@@ -33,8 +33,9 @@ export const ThreatModel = z.object({
 export const StoredModel = z.object({
   hld: z.any().optional(),
   dfd: z.any().optional(),
-  entries: z.array(z.object({ id: z.string(), name: z.string(), file: z.string(), line: z.number().int(), code: z.string().default(''), data: z.string().default('') })).default([]),
-  exits: z.array(z.object({ id: z.string(), name: z.string(), file: z.string(), line: z.number().int(), code: z.string().default(''), data: z.string().default('') })).default([]),
+  components: z.array(z.object({ id: z.string(), name: z.string(), category: z.string().default('Other'), state: z.enum(['stateless', 'stateful']), description: z.string().default(''), technology: z.string().default(''), data: z.string().default(''), exposure: z.string().default(''), why: z.string().default(''), interfaces: z.array(z.string()).default([]), connects: z.array(z.string()).default([]), files: z.array(z.string()).default([]) })).default([]),
+  entries: z.array(z.object({ id: z.string(), name: z.string(), file: z.string(), line: z.number().int(), code: z.string().default(''), data: z.string().default(''), kind: z.string().optional(), route: z.string().optional(), auth: z.string().optional(), checked: z.boolean().optional(), reason: z.string().optional() })).default([]),
+  exits: z.array(z.object({ id: z.string(), name: z.string(), file: z.string(), line: z.number().int(), code: z.string().default(''), data: z.string().default(''), kind: z.string().optional(), route: z.string().optional(), auth: z.string().optional(), checked: z.boolean().optional(), reason: z.string().optional() })).default([]),
   boundaries: z.array(z.string()),
   actors: z.array(actor).default([]),
   assets: z.array(asset).default([]),
@@ -47,6 +48,8 @@ export const StoredModel = z.object({
     preconditions: z.array(z.string()).default([]),
     mitigation: z.string().optional(),
     flow: z.string().optional(), // the data flow the threat was written for
+    why: z.string().optional(), // what in the design makes it possible
+    rating: z.string().optional(), // why that severity and likelihood
   })),
 });
 

@@ -41,9 +41,12 @@ const sorted = (list) => [...list].sort((a, b) => ORDER.indexOf(a.severity) - OR
 export function threatReport(data) {
   const found = allFindings(data);
   return tidy([`# Threat model: ${data.repo}`, '', ...(data.hld?.overview ? ['## Overview', '', data.hld.overview, ''] : []), '## Trust boundaries', '', ...data.boundaries.map((b) => `- ${b}`), '',
+    ...(data.components?.length ? ['## Components', '', ...['stateless', 'stateful'].flatMap((state) => [`### ${state[0].toUpperCase()}${state.slice(1)}`, '', ...data.components.filter((c) => c.state === state).flatMap((c) => [`- **${c.name}** (${c.category}${c.technology ? `, ${c.technology}` : ''}): ${c.description}`, ...(c.data ? [`  - Data: ${c.data}`] : []), ...(c.files.length ? [`  - Files: ${c.files.join(', ')}`] : [])]), ''])] : []),
     ...data.threats.flatMap((t) => {
       const mine = found.filter((f) => f.source === t.id || t.files.includes(f.file));
       return [`## ${t.id}`, '', t.description, '', `${t.stride} · ${t.severity}`, '', ...(t.flow ? [`Data flow: ${t.flow}`, ''] : []),
+        ...(t.why ? [`**Why:** ${t.why}`, ''] : []),
+        ...(t.rating ? [`**Why this rating:** ${t.rating}`, ''] : []),
         ...(t.mitigation ? [`**Mitigation:** ${t.mitigation}`, ''] : []),
         ...(mine.length ? [`Code findings in its files: ${mine.length}. See the code review report.`, ''] : [])];
     })]);
@@ -114,7 +117,7 @@ export function hldReport(data) {
     ...list('Components', h.components?.map((c) => `**${c.name}**: ${c.role} (${c.files.join(', ')})`)),
     ...list('Entry points', data.entries?.length ? data.entries.map((e) => `${e.name}: ${e.data} (${e.file}:${e.line})`) : h.entryPoints),
     ...list('Exit points', data.exits?.map((e) => `${e.name}: ${e.data} (${e.file}:${e.line})`)), ...list('Data stores', h.dataStores), ...list('External services', h.external), ...list('Trust boundaries', data.boundaries),
-    ...list('Assets', data.assets?.map((a) => `${a.name}: ${a.sensitivity}, ${a.location}`)), ...list('Threat actors', data.actors?.map((a) => `${a.name}: ${a.goal} (${a.access})`)),
+    ...list('Assets', data.assets?.map((a) => `${a.name}: ${a.sensitivity}, ${a.location}${a.why ? `. Why: ${a.why}` : ''}`)), ...list('Threat actors', data.actors?.map((a) => `${a.name}: ${a.goal} (${a.access})${a.why ? `. Why: ${a.why}` : ''}`)),
     '## Code graph', '', '```mermaid', ...h.graph.trimEnd().split('\n'), '```', '']);
 }
 

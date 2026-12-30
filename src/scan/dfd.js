@@ -2,6 +2,7 @@
 // components, the entry and exit points, and who calls whom. The model only names what is outside the
 // processes, and says which of those each way in and out connects to.
 import { object, oneOf, text, shape } from './model-review.js';
+import { pool } from '../shared/pool.js';
 
 const short = (s, n = 60) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, n);
 const BATCH = 15;
@@ -26,7 +27,7 @@ function processesOf(hld, files) {
   return out.map((p, i) => ({ id: `P${i + 1}`, ...p }));
 }
 
-export async function buildDfd({ ask, current, apply, knowledge, signal, onEvent = () => {}, onStep = () => {} }) {
+export async function buildDfd({ ask, current, apply, knowledge, signal, agents = 1, onEvent = () => {}, onStep = () => {} }) {
   const { hld, entries = [], exits = [] } = current();
   if (!hld) return null;
   const processes = processesOf(hld, [...new Set([...entries, ...exits].map((p) => p.file).concat(Object.keys(hld.lld ?? {})))]);
@@ -44,14 +45,17 @@ export async function buildDfd({ ask, current, apply, knowledge, signal, onEvent
   const stores = names(named.data_stores, []).filter((s) => !externals.includes(s));
 
   const ends = new Map();
-  for (let at = 0; at < points.length; at += BATCH) {
-    step(1 + at / BATCH);
-    const batch = points.slice(at, at + BATCH);
+  const batches = Array.from({ length: Math.ceil(points.length / BATCH) }, (_, i) => points.slice(i * BATCH, (i + 1) * BATCH));
+  let finished = 0;
+  await pool(batches, agents, async (batch, i, agent) => {
+    signal?.throwIfAborted();
+    onStep({ agent, doing: 'connecting ways in and out', file: batch[0].file, n: 1 + finished, total, round: 0 });
     const answer = await request(ask, `External entities: ${externals.join(', ')}\nData stores: ${stores.join(', ') || 'none'}\n\nFor each line below, say which one of those it receives data from (for "in") or sends data to (for "out").\n${batch.map((p) => `${p.id} (${p.kind}, ${p.file}): ${p.name}, ${p.data}: ${short(p.code, 120)}`).join('\n')}`,
       object({ items: { type: 'array', maxItems: BATCH, items: object({ id: oneOf(batch.map((p) => p.id)), element: oneOf([...externals, ...stores]) }) } }),
       { items: [{ id: '<id>', element: '<name from the lists>' }] });
     for (const item of answer.items ?? []) if (externals.includes(item.element) || stores.includes(item.element)) ends.set(item.id, item.element);
-  }
+      onStep({ agent, done: true, n: 1 + ++finished, total });
+  });
 
   const flows = points.map((p) => {
     const other = ends.get(p.id) ?? externals[0];

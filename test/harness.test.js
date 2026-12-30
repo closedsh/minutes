@@ -13,6 +13,13 @@ import { markdown } from '../src/ui/markdown.js';
 import { listModels, listAddress } from '../src/model/model.js';
 import { pickerKey, openList, matches, fuzzy } from '../src/ui/model-picker.js';
 import { writeQueries, withHeader } from '../src/scan/write-queries.js';
+import { statementLines, topFor } from '../src/ui/threat-model.js';
+import { update as selfUpdate, newer, program, SOURCE } from '../src/project/update.js';
+import { mergePoints, verifyPoints, handlerEnd } from '../src/scan/points.js';
+import { limited } from '../src/shared/pool.js';
+import { buildDfd } from '../src/scan/dfd.js';
+import { agentsIn } from '../src/ui/chat-view.js';
+import { listComponents } from '../src/scan/components.js';
 import { judge } from '../src/scan/alerts.js';
 import { createModelChat, withoutMarkers } from '../src/model/model.js';
 import { runTool } from '../src/model/tools.js';
@@ -57,6 +64,9 @@ import { openScreenData } from '../src/project/screen.js';
 
 process.env.XDG_CONFIG_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'harness-config-')); // never touch real settings
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'harness-'));
+
+// The threat model opens on its diagram; the threats are the next section.
+const threatsTab = (data) => update(update(update(initialState(data), '2'), ']'), ']');
 
 test('repo reads stay inside the root and skip secrets', () => {
   const root = tmp();
@@ -107,7 +117,7 @@ test('keys select, decide and undo', () => {
 });
 
 test('mouse clicks open tabs and pick findings', () => {
-  const state = update(initialState(demo), '2');
+  const state = threatsTab(demo);
   const lines = frame(state, 120, 36);
   const at = (match) => {
     for (const [y, line] of lines.entries()) {
@@ -119,10 +129,10 @@ test('mouse clicks open tabs and pick findings', () => {
     }
   };
   assert.equal(click(state, at((t) => t.tab === 5), 120, 36).tab, 5);
-  assert.equal(click(state, at((t) => t.item === 1), 120, 36).tm.pos[0], 1);
-  assert.equal(click(state, at((t) => t.section === 3), 120, 36).tm.section, 3);
-  assert.equal(click(state, at((t) => t.section === 6), 120, 36).tm.section, 6);
-  assert.equal(click(state, at((t) => t.link?.type === 'asset'), 120, 36).tm.section, 4);
+  assert.equal(click(state, at((t) => t.item === 1), 120, 36).tm.pos[2], 1);
+  assert.equal(click(state, at((t) => t.section === 5), 120, 36).tm.section, 5);
+  assert.equal(click(state, at((t) => t.section === 7), 120, 36).tm.section, 7);
+  assert.equal(click(state, at((t) => t.link?.type === 'asset'), 120, 36).tm.section, 6);
   const mouse = createMouse();
   mouse(undefined, { sequence: '\x1b[<' });
   for (const ch of '0;5;7') mouse(ch, {});
@@ -378,24 +388,24 @@ test('reports leave out false positives, and artifacts never overwrite or follow
 });
 
 test('seven sections are linked, and links lead there and back', () => {
-  let state = update(initialState(demo), '2');
-  assert.deepEqual([0, 1, 2, 3, 4, 6].map((n) => items(state.data, n).length), [4, 3, 2, 3, 3, 3]);
+  let state = threatsTab(demo);
+  assert.deepEqual([2, 3, 4, 5, 6, 7].map((n) => items(state.data, n).length), [4, 3, 2, 3, 3, 3]);
   assert.deepEqual(links(state.data, state.tm).map((l) => l.type), ['entry', 'exit', 'actor', 'asset', 'code']);
   assert.match(render(state, 130, 40).join('\n'), /CODE REVIEW[\s\S]*1 finding in this/);
   assert.ok(!render(state, 130, 40).join('\n').includes('No ownership check'));
   assert.ok(!render(state, 130, 40).join('\n').includes('db.get('));
   state = update(update(update(state, 'tab'), 'tab'), 'return'); // follow the first link, the actor
-  assert.equal(state.tm.section, 1); // the first link is an entry point
-  assert.equal(update(state, 'backspace').tm.section, 0);
-  for (const key of ['[', ']']) assert.ok(update(state, key).tm.section !== 1);
-  for (let section = 0; section < 7; section++) {
+  assert.equal(state.tm.section, 3); // the first link is an entry point
+  assert.equal(update(state, 'backspace').tm.section, 2);
+  for (const key of ['[', ']']) assert.ok(update(state, key).tm.section !== 3);
+  for (let section = 0; section < 8; section++) {
     for (const width of [40, 80, 130]) for (const line of render({ ...state, tm: { ...newModel(), section } }, width, 30)) assert.equal([...line].length, width, `${section}/${width}`);
   }
 });
 
 test('fix status, export plan, and re-review only confirms what it can', () => {
   let state = update(initialState(demo), '2');
-  state = { ...state, tm: { ...state.tm, section: 6 } };
+  state = { ...state, tm: { ...state.tm, section: 7 } };
   state = update(update(state, 's'), 's'); // to do → doing → done
   const done = state.data.findings.find((f) => f.fixStatus === 'done');
   assert.match(remediationPlan(state.data), /Status: done/);
@@ -411,7 +421,7 @@ test('fix status, export plan, and re-review only confirms what it can', () => {
 });
 
 test('typing a new threat validates it, and old saved models still load', () => {
-  let { data, model: m } = { data: demo, model: update(update(initialState(demo), '2'), 'n').tm };
+  let { data, model: m } = { data: demo, model: update(threatsTab(demo), 'n').tm };
   const type = (text) => { for (const ch of text) ({ data, model: m } = formKey(data, m, ch, {})); };
   const enter = () => ({ data, model: m } = formKey(data, m, '\r', { name: 'return' }));
   type('Log tampering');
@@ -431,7 +441,7 @@ test('typing a new threat validates it, and old saved models still load', () => 
 test('o opens the code of a threat on CODE REVIEW, where decisions reach the threat finding', () => {
   const files = demoFiles();
   const data = { ...demo, files: Object.keys(files).sort(), readFile: (f) => files[f], codeResults: {} };
-  let state = update(update(initialState(data), '2'), 'o');
+  let state = update(threatsTab(data), 'o');
   assert.equal(state.tab, 2);
   assert.match(render(state, 140, 40).join('\n'), /▶ +44 │ +inv = db\.get[\s\S]*\[T1\]|\[T1\][\s\S]*▶ +44 │/);
   state = update(state, 'a');
@@ -443,22 +453,22 @@ test('o opens the code of a threat on CODE REVIEW, where decisions reach the thr
 });
 
 test('a threat whose file cannot be read still opens without crashing', () => {
-  let state = update(initialState({ ...demo, files: ['api/refunds.py'], readFile: () => { throw new Error('gone'); } }), '2');
-  state = { ...state, tm: { ...state.tm, pos: [items(state.data, 0).indexOf('T3'), 0, 0, 0, 0, 0] } };
+  let state = threatsTab({ ...demo, files: ['api/refunds.py'], readFile: () => { throw new Error('gone'); } });
+  state = { ...state, tm: { ...state.tm, pos: [0, 0, items(state.data, 2).indexOf('T3'), 0, 0, 0, 0, 0] } };
   assert.match(render(update(state, 'o'), 120, 30).join('\n'), /gone/);
 });
 
 test('a threat counts the code findings in its files but does not list them', () => {
   const finding = (title) => ({ title, severity: 'low', startLine: 1, endLine: 1, why: 'w', flow: [], evidence: 'e', fix: 'x', decision: null });
   const data = { ...demo, codeResults: { 'api/invoices.py': { findings: [finding('Verbose error')] }, 'lib/other.py': { findings: [finding('Weak hash')] } } };
-  let state = update(initialState(data), '2');
+  let state = threatsTab(data);
   const out = render(state, 140, 45).join('\n');
   assert.match(out, /2 findings in this/);
   assert.ok(!out.includes('Verbose error') && !out.includes('Weak hash'));
-  assert.equal(items(state.data, 0).length, demo.threats.length);
+  assert.equal(items(state.data, 2).length, demo.threats.length);
   state = update(update(state, 'tab'), 'a'); // decisions are made on the code review tab
   assert.equal(state.data.findings[0].decision, null);
-  assert.equal(items(state.data, 6).length, 5);
+  assert.equal(items(state.data, 7).length, 5);
 });
 
 test('secret values are hidden, placeholders are not', () => {
@@ -466,12 +476,29 @@ test('secret values are hidden, placeholders are not', () => {
   assert.equal(redact('PASSWORD = os.environ["PASSWORD"]'), 'PASSWORD = os.environ["PASSWORD"]');
 });
 
-test('scan progress shows the file, step and prompt on the chat tab', () => {
-  const progress = { steps: 8, n: 2, total: 4, file: 'api/run.js', stage: 7, pass: 'threats', round: 3, doing: 'checking "SQL injection"', limit: 4, agents: { 1: { stage: 7, pass: 'threats', round: 3, file: 'api/run.js', doing: 'checking "SQL injection"', since: Date.now() }, 2: { stage: 7, pass: 'threats', round: 1, file: 'api/users.py', doing: 'looking for more', since: Date.now() } }, prompts: 7, tokens: 42, since: Date.now(), started: Date.now() };
-  const state = { ...initialState(demo), progress };
-  const out = render(state, 100, 30);
-  assert.match(out.join('\n'), /step 7\/8 threats[\s\S]*2\/4 done[\s\S]*2 agents running of 4[\s\S]*#1 api\/run\.js threats · round 3 · checking "SQL injection"[\s\S]*#2 api\/users\.py[\s\S]*prompt 7 · 42 tokens/);
-  for (const line of out) assert.equal([...line].length, 100);
+test('scan progress shows a row for each lane of work and what its agents do', () => {
+  const agent = (file, doing) => ({ file, doing, since: Date.now() });
+  const progress = { prompts: 7, started: Date.now(), found: { threats: 3, review: 2, codeql: 0 }, lanes: {
+    design: { state: 'done', agents: {}, started: 0, ended: 65_000 },
+    threats: { state: 'running', pass: 'threats', n: 2, total: 4, agents: { 1: agent('api/run.js', 'writing threats') } },
+    review: { state: 'running', pass: 'AI code review', n: 1, total: 9, agents: Object.fromEntries([1, 2, 3, 4, 5].map((n) => [n, agent(`f${n}.py`, 'looking')])) },
+    codeql: { state: 'waiting', agents: {} },
+  } };
+  const out = render({ ...initialState(demo), progress }, 100, 34);
+  assert.match(out.join('\n'), /SCANNING[\s\S]*6 agents working {2}· {2}7 prompts[\s\S]*DESIGN[\s\S]*done in 1m 05s[\s\S]*THREAT MODEL[\s\S]*2\/4 +1 agent [\s\S]*#1 api\/run\.js writing threats[\s\S]*CODE REVIEW[\s\S]*1\/9 +5 agents[\s\S]*\+2 more[\s\S]*CODEQL[\s\S]*waiting[\s\S]*3 threats/);
+  for (const [w, h] of [[100, 34], [60, 16], [40, 14]]) {
+    const lines = render({ ...initialState(demo), progress }, w, h);
+    assert.equal(lines.length, render(initialState(demo), w, h).length);
+    for (const line of lines) assert.equal([...line].length, w);
+  }
+});
+
+test('lanes share one limit on questions in flight', async () => {
+  let running = 0;
+  let most = 0;
+  const ask = limited(async (n) => { most = Math.max(most, ++running); await new Promise((r) => setTimeout(r, 5)); running--; return n; }, 3);
+  assert.deepEqual(await Promise.all([1, 2, 3, 4, 5, 6, 7, 8].map((n) => ask(n))), [1, 2, 3, 4, 5, 6, 7, 8]);
+  assert.equal(most, 3);
 });
 
 test('the pipeline goes design, graph, assets, actors, then threats that use them', async () => {
@@ -495,6 +522,7 @@ test('the pipeline goes design, graph, assets, actors, then threats that use the
     if (!p.items) return { reason: 'r', true_claim: true };
     const f = p.items.items.properties;
     if (f.element) return { items: f.id.enum.map((id) => ({ id, element: 'Web visitor' })) };
+    if (f.real) return { items: f.id.enum.map((id) => ({ id, real: true, name: '', data: '', auth: 'none' })) };
     // The code review reads the code; the threats do not.
     if (f.line) return { items: [{ line: f.line.enum[0], title: 'Bad', why: 'w', fix: 'f', severity: 'high' }] };
     assert.ok(!prompt.includes('eval(x)'), 'threats are written without the code');
@@ -504,7 +532,7 @@ test('the pipeline goes design, graph, assets, actors, then threats that use the
   const stages = [];
   const run = () => runPipeline({ ask, files: Object.keys(files), readLines: (f) => files[f], current: () => data, apply: (next) => { data = next; }, onStep: (s) => !s.done && stages.at(-1) !== s.stage && stages.push(s.stage), onEvent: (e) => seen.push(e) });
   await run();
-  assert.ok([2, 3, 4, 5, 6, 7, 8, 10].every((n) => stages.includes(n)));
+  assert.ok([2, 3, 4, 5, 6, 7, 8, 9].every((n) => stages.includes(n)));
   assert.deepEqual([data.codeResults['b.js'].findings[0].by, data.codeResults['b.js'].findings[0].verdict], ['model', 'confirmed']);
   assert.equal(data.hld.lld['a.js'].functions[0].name, 'run');
   assert.equal(data.hld.overview, 'A command runner.');
@@ -849,7 +877,7 @@ test('clicking in a long list leaves the line under the pointer', () => {
   const data = { ...demo, files, readFile: () => ['x = 1'], findings: [], threats, codeResults: Object.fromEntries(files.map((f, i) => [f, findings(i)])) };
   const lines = (state) => frame(state, 140, 40).map((line) => line.map(([t]) => t).join(''));
   for (const [tab, name] of [['3', 'file05.py'], ['3', 'Bug 7'], ['2', 'Threat 8']]) {
-    let state = update(initialState(data), tab);
+    let state = tab === '2' ? threatsTab(data) : update(initialState(data), tab);
     for (let i = 0; i < 3; i++) lines(state);
     const y = lines(state).findIndex((line) => line.includes(name));
     const x = lines(state)[y].indexOf(name);
@@ -867,7 +895,7 @@ test('a list scrolls only when the choice would leave it', () => {
 
 test('the DFD section draws the diagram, and its boxes can be clicked', () => {
   const tab = update(initialState(demo), '2');
-  const dfd = { ...tab, tm: { ...tab.tm, section: 5 } };
+  const dfd = { ...tab, tm: { ...tab.tm, section: 0 } };
   const text = frame(dfd, 160, 48).map((line) => line.map(([t]) => t).join(''));
   for (const name of ['EXTERNAL', 'PROCESSES', 'STORES', 'Customer', 'Order database', '▶', '┊']) assert.ok(text.some((line) => line.includes(name)), name);
   // Click the box in the picture, not the name in the list.
@@ -877,7 +905,7 @@ test('the DFD section draws the diagram, and its boxes can be clicked', () => {
   assert.match(after, /COMES IN/);
   assert.match(after, /F1 invoice_id/);
   for (const width of [40, 90, 120, 200]) for (const line of render(dfd, width, 30)) assert.equal([...line].length, width);
-  assert.equal(items({ ...demo, dfd: undefined }, 5).length, 0);
+  assert.equal(items({ ...demo, dfd: undefined }, 0).length, 0);
 });
 
 test('markdown is shown formatted, never as its source', () => {
@@ -1025,12 +1053,12 @@ test('bold, selection style, colour and spacing can be chosen', () => {
   assert.equal(paint(line, true, { highlight: 'reverse' }).slice(0, 6), '\x1b[1;7m');
   assert.equal(paint(line, false, { highlight: 'reverse' }), 'abc');
   const rows = (spacing) => {
-    const tab = update(initialState(demo), '2');
+    const tab = threatsTab(demo);
     const text = frame({ ...tab, settings: { ...tab.settings, spacing } }, 140, 40).map((l) => l.map(([t]) => t).join(''));
     const at = (n) => text.findIndex((l) => l.includes(`${n}. `));
     return at(2) - at(1);
   };
-  assert.deepEqual([rows('comfortable'), rows('compact')], [3, 2]);
+  assert.deepEqual([rows('comfortable'), rows('compact')], [4, 2]); // the first title takes two lines
 });
 
 test('a false positive needs a line of code that makes it safe, and the queries cover every CWE', () => {
@@ -1063,4 +1091,173 @@ test('the model writes queries, and corrects one that does not compile', async (
   // The header is ours: the model cannot close it early or change what kind of query it is.
   assert.match(ran[1], /@kind path-problem[\s\S]*@id ai\/shell-helper[\s\S]*cwe-078\n \*\/\nimport python\nselect 1\n$/);
   assert.equal(withHeader({ name: 'x*/', cwe: '', severity: '?' }, 'q').split('*/').length, 2);
+});
+
+test('a threat statement is broken into its parts without changing its words', () => {
+  const said = 'An outside user who can sign in can read an invoice, which leads to a leak, resulting in reduced confidentiality of invoices.';
+  const lines = statementLines(said, 60).map((l) => l.map(([t]) => t).join(''));
+  assert.deepEqual(lines, ['An outside user who can sign in', 'can read an invoice,', 'which leads to a leak,', 'resulting in reduced confidentiality of invoices.']);
+  assert.equal(lines.join(' '), said);
+  assert.deepEqual(statementLines('Typed by hand.', 60), [[['Typed by hand.', '']]]);
+});
+
+test('a list of rows with different heights scrolls only when it must', () => {
+  const tall = (i) => (i % 2 ? 4 : 3);
+  assert.equal(topFor(0, 2, 50, 12, tall, 1), 0); // already on screen
+  assert.equal(topFor(0, 3, 50, 12, tall, 1), 1); // would leave it
+  assert.equal(topFor(20, 5, 50, 12, tall, 1), 5); // above the top
+  assert.equal(topFor(3, 1, 2, 12, tall, 1), 0); // no empty space at the bottom
+});
+
+test('every section of the threat model numbers its list', () => {
+  const tab = update(initialState(demo), '2');
+  for (let section = 0; section < 8; section++) {
+    const text = frame({ ...tab, tm: { ...tab.tm, section } }, 160, 48).map((l) => l.map(([t]) => t).join(''));
+    const left = text.map((l) => l.split('│')[1] ?? '');
+    assert.ok(left.some((l) => /[ ▌]1\. /.test(l)) && left.some((l) => /[ ▌]2\. /.test(l)), `section ${section}`);
+    if (section === 0) assert.ok(!/\d\. /.test(left.find((l) => l.includes('◈'))), 'the whole diagram has no number');
+  }
+});
+
+test('update replaces an installed copy only when a newer one is published, and pulls a checkout', async () => {
+  assert.deepEqual([newer('0.10.0', '0.9.9'), newer('1.0.0', '1.0.0'), newer('0.58.0', '0.57.3')], [true, false, true]);
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'update-'));
+  const dir = path.join(root, 'lib', 'node_modules', 'minutes');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'package.json'), '{"version":"1.0.0"}');
+  const ran = [];
+  const said = [];
+  const run = (bin, args) => (ran.push([path.basename(bin), ...args]), true);
+  const at = (version) => ({ dir, run, say: (t) => said.push(t), fetcher: async () => ({ ok: true, text: async () => JSON.stringify({ version }) }) });
+  await selfUpdate(at('1.0.0'));
+  assert.deepEqual([ran.length, said.at(-1)], [0, 'minutes 1.0.0 is up to date.']);
+  await selfUpdate(at('1.1.0'));
+  assert.deepEqual(ran, [['npm', 'install', '-g', '--prefix', root, SOURCE]]);
+  await assert.rejects(selfUpdate({ ...at('1.1.0'), fetcher: async () => ({ ok: false, status: 404 }) }), /could not check/);
+  // A checkout with unsaved work is left alone.
+  fs.mkdirSync(path.join(dir, '.git'));
+  ran.length = 0;
+  await assert.rejects(selfUpdate({ ...at('2.0.0'), read: () => ' M src/a.js\n' }), /not committed/);
+  assert.equal(ran.length, 0);
+  await selfUpdate({ ...at('2.0.0'), read: (bin, args) => (args[0] === 'status' ? '' : 'abc\n') });
+  assert.deepEqual(ran, [['git', 'pull', '--ff-only']]);
+  fs.rmSync(root, { recursive: true });
+});
+
+test('a folder or a plain file named like a program is passed over', () => {
+  const [a, b] = [0, 1].map(() => fs.mkdtempSync(path.join(os.tmpdir(), 'path-')));
+  fs.mkdirSync(path.join(a, 'git'));
+  fs.writeFileSync(path.join(b, 'git'), '#!/bin/sh\n', { mode: 0o755 });
+  assert.equal(program('git', ['relative', a, b]), path.join(b, 'git'));
+  assert.throws(() => program('git', [a]), /not found/);
+  for (const dir of [a, b]) fs.rmSync(dir, { recursive: true });
+});
+
+test('endpoints gather their inputs, and the model checks each point without losing a route', async () => {
+  const py = ['@app.route("/a")', 'def a():', '    x = request.args["x"]', '    return x', '', 'def helper():', '    y = sys.argv[1]'];
+  const js = ['app.post("/b", (req, res) => {', '  res.send(req.body.y);', '});', 'const z = process.env.Z;'];
+  assert.deepEqual([handlerEnd('a.py', py, 1), handlerEnd('b.js', js, 1)], [5, 3]);
+  const read = (f) => (f === 'a.py' ? py : js);
+  const at = (side, kind, file, line, url = '') => ({ side, kind, detail: kind === 'endpoint' ? 'a' : 'remote', url, file, line });
+  const merged = mergePoints([at('entry', 'endpoint', 'a.py', 1, '/a'), at('entry', 'input', 'a.py', 3), at('entry', 'input', 'a.py', 7), at('exit', 'response', 'a.py', 4)],
+    [{ side: 'entry', file: 'a.py', line: 1, name: 'ignored', data: 'a number', code: '' }, { side: 'exit', file: 'b.js', line: 4, name: 'Reads env', data: 'z', code: '' }], read);
+  assert.deepEqual(merged.entries.map((p) => `${p.kind} ${p.line} ${p.name}`), ['endpoint 1 /a', 'input 7 remote input']);
+  assert.equal(merged.entries[0].data, 'a number');
+
+  // The model rejects everything: routes stay, marked unconfirmed, and the rest go.
+  const ask = async (prompt, schema) => ({ items: schema.properties.items.items.properties.id.enum.map((id) => ({ id, real: false, name: '', data: '', auth: '' })) });
+  const points = [...merged.entries.map((p) => ({ ...p, side: 'entry' })), ...merged.exits.map((p) => ({ ...p, side: 'exit' }))];
+  const out = await verifyPoints({ ask, points, readLines: read });
+  assert.deepEqual([out.points.map((p) => [p.name, p.checked]), out.rejected], [[['/a', false]], 3]);
+});
+
+test('the reason for a decision is kept and shown, also for what is rejected', async () => {
+  const ask = async (prompt, schema) => ({ items: schema.properties.items.items.properties.id.enum.map((id) => ({ id, reason: 'it only declares a name', real: false, name: '', data: '', auth: '' })) });
+  const out = await verifyPoints({ ask, points: [{ side: 'exit', kind: 'other', file: 'a.py', line: 1, name: 'x', data: '' }], readLines: () => ['import os'] });
+  assert.deepEqual(out.why, ['a.py:1 (x): it only declares a name']);
+  const tab = threatsTab({ ...demo, threats: demo.threats.map((t) => ({ ...t, why: 'WHYHERE', rating: 'RATEDHERE' })) });
+  assert.match(render(tab, 140, 60).join('\n'), /WHY THIS THREAT[\s\S]*WHYHERE[\s\S]*LIKELIHOOD[\s\S]*RATEDHERE/);
+});
+
+test('each scan counts its own agents, and the diagram and queries are shared among them', async () => {
+  assert.deepEqual([{ state: 'running', agents: {} }, { state: 'running', idle: true, agents: {} }, { state: 'done', agents: { 1: {} } }, { state: 'running', agents: { 1: {}, 2: {} } }].map(agentsIn), [1, 0, 0, 2]);
+  const points = (side) => Array.from({ length: 40 }, (_, i) => ({ id: `${side}${i}`, name: 'p', file: 'a.py', line: i + 1, code: 'x', data: 'd' }));
+  let data = { hld: { overview: 'o', components: [] }, entries: points('EN'), exits: points('EX') };
+  let running = 0;
+  let most = 0;
+  const ask = async (prompt, schema) => {
+    most = Math.max(most, ++running);
+    await new Promise((r) => setTimeout(r, 5));
+    running--;
+    return schema.properties.items ? { items: schema.properties.items.items.properties.id.enum.map((id) => ({ id, element: 'User' })) } : { external_entities: ['User'], data_stores: [] };
+  };
+  const dfd = await buildDfd({ ask, current: () => data, apply: (next) => { data = next; }, agents: 4 });
+  assert.equal(most, 4);
+  assert.equal(dfd.flows.length, 80);
+});
+
+test('the data flow diagram zooms, moves sideways and takes the full screen', () => {
+  const press = (state, ...keys) => keys.reduce(update, state);
+  const text = (state, w = 120, h = 40) => render(state, w, h).join('\n');
+  const start = press(initialState(demo), '2');
+  assert.match(text(start), /zoom: fit[\s\S]*z {2}full screen/);
+  const small = press(start, '-');
+  assert.match(text(small), /zoom: small[\s\S]*\[ /);
+  assert.equal(press(small, '-').tm.zoom, -1);
+  // Zoomed in it is wider than the column, and can be moved along but not past its end.
+  const large = press(start, '+', '+');
+  const before = text(large);
+  assert.match(before, /zoom: larger[\s\S]*l ▶/);
+  const moved = press(large, 'l');
+  assert.notEqual(text(moved), before);
+  const end = press(large, ...Array(40).fill('l'));
+  text(end);
+  assert.ok(end.tm.pan > 0 && end.tm.pan < 200);
+  // Full screen hides the list, and Esc closes it without leaving the tab.
+  const full = press(start, 'z');
+  assert.match(text(full), /z {2}close/);
+  assert.doesNotMatch(text(full), /LINKED/);
+  assert.equal(press(full, 'escape').tab, full.tab);
+  assert.match(text(press(full, 'escape')), /LINKED/);
+  // The buttons can be clicked.
+  const lines = render(start, 120, 40);
+  const y = lines.findIndex((l) => l.includes('zoom:'));
+  assert.equal(click(start, { x: lines[y].indexOf(' + ', lines[y].indexOf('zoom:')) + 2, y: y + 1 }, 120, 40).tm.zoom, 1);
+  for (const state of [small, large, moved, full]) {
+    for (const [w, h] of [[120, 40], [80, 24], [40, 14]]) {
+      for (const line of render(state, w, h)) assert.equal([...line].length, w);
+    }
+  }
+});
+
+test('the components are listed from source and configuration, stateless before stateful', async () => {
+  const files = { 'docker-compose.yml': 'services:\n  db:\n    image: postgres\n', 'app.py': 'x'.repeat(8900), 'big.py': 'y'.repeat(8900), 'more.py': 'z'.repeat(8900), 'package-lock.json': '{}', 'tests/a.py': 'pass', 'logo.png': 'x' };
+  const read = [];
+  const item = (name, state, file) => ({ name, category: 'Database', state, description: 'd', technology: 't', data: '', exposure: '', interfaces: [], connects: [], files: [file, 'made-up.py'], why: 'w' });
+  const ask = async (prompt, schema) => {
+    if (schema.properties.items) return { items: [{ id: 'K2', same_as: 'K1' }] };
+    const names = [...prompt.matchAll(/^File (\S+):$/gm)].map((m) => m[1]);
+    const file = names.includes('app.py') ? 'app.py' : names[0];
+    read.push(...names);
+    return { components: file === 'app.py' ? [item('API', 'stateless', file), item('Postgres DB', 'stateful', file)] : [item('Postgres', 'stateful', file)] };
+  };
+  const found = await listComponents({ ask, files: Object.keys(files), readLines: (f) => files[f].split('\n'), isSource: (f) => f.endsWith('.py') });
+  assert.deepEqual(read.sort(), ['app.py', 'big.py', 'docker-compose.yml', 'more.py']); // no lock files, tests or pictures
+  assert.ok(found.length >= 2 && found.every((c) => !c.files.includes('made-up.py')));
+  assert.deepEqual(found.map((c) => c.id), found.map((_, i) => `C${i + 1}`));
+  assert.equal(StoredModel.parse({ boundaries: [], threats: [], components: found }).components.length, found.length);
+});
+
+test('the COMPONENTS section has sub-tabs for stateless and stateful', () => {
+  const state = update(update(initialState(demo), '2'), ']');
+  const text = (s, w = 140) => render(s, w, 40).join('\n');
+  assert.match(text(state), /All 5[\s\S]*Stateless 3[\s\S]*Stateful 2[\s\S]*1\. Invoice API/);
+  assert.match(text(state), /DESCRIPTION[\s\S]*TECHNOLOGY/);
+  const stateful = update(update(state, 'v'), 'v');
+  assert.match(text(stateful), /1\. Order database[\s\S]*WHAT IT KEEPS/);
+  assert.doesNotMatch(text(stateful), /Invoice API {3}/);
+  const lines = render(state, 140, 40);
+  const y = lines.findIndex((l) => l.includes('Stateful 2'));
+  assert.equal(click(state, { x: lines[y].indexOf('Stateful 2') + 1, y: y + 1 }, 140, 40).tm.kind, 2);
+  for (const s of [state, stateful]) for (const [w, h] of [[140, 40], [80, 24], [40, 14]]) for (const line of render(s, w, h)) assert.equal([...line].length, w);
 });

@@ -103,21 +103,42 @@ function entryLines({ kind, text }, w) {
 import { logoLines } from './logo.js';
 const SPIN = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏';
 
-// Where a scan has got to, with a line for every agent at work.
-function progressLines(p, w, tick) {
-  const seconds = (since) => Math.round((Date.now() - since) / 1000);
-  const size = Math.max(10, Math.min(30, w - 40));
-  const done = p.total ? Math.round((p.n / p.total) * size) : 0;
-  const agents = Object.entries(p.agents ?? {});
-  const what = (a) => `${a.pass && a.stage > 4 ? `${a.pass} · ` : ''}${a.round ? `round ${a.round} · ` : ''}${a.doing}`;
-  return [
-    [[` ${SPIN[tick % SPIN.length]} `, 'amber'], [p.stage ? `step ${p.stage}/${p.steps ?? p.stage} ${p.pass}  ` : '', 'bold'], ['█'.repeat(done), 'teal'], ['░'.repeat(size - done), 'dim'], [p.total ? `  ${p.n}/${p.total} done` : '', 'bold']],
-    // Design, assets and actors build on each other, so one agent does those alone.
-    agents.length ? [[`   ${agents.length} agent${agents.length === 1 ? '' : 's'} running`, 'tealBold'], [p.limit ? ` of ${p.limit}` : '', 'dim']] : [['   1 agent running', 'tealBold'], ['  this step cannot be split', 'dim']],
-    ...agents.map(([id, a]) => [[`   #${id} `, 'purple'], [`${a.file} `, 'blue'], [what(a), ''], [` · ${seconds(a.since)}s`, 'dim']]),
-    ...(agents.length ? [] : [[[`   ${p.file ? `${p.file} · ` : ''}${p.doing}`, '']]]),
-    [[`   prompt ${p.prompts} · ${p.tokens ? `${p.tokens} tokens written` : 'reading'} · total ${seconds(p.started)}s · Esc stops`, 'dim']],
-  ];
+export const LANES = { design: 'DESIGN', components: 'COMPONENTS', threats: 'THREAT MODEL', review: 'CODE REVIEW', codeql: 'CODEQL' };
+const PER_LANE = 3; // agent lines shown under each lane
+
+const took = (ms) => { const s = Math.max(0, Math.round(ms / 1000)); return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s`; };
+
+// A lane that is running with no agents listed is working alone, unless it is waiting for another.
+export const agentsIn = (lane) => (lane.state !== 'running' || lane.idle ? 0 : Object.keys(lane.agents).length || 1);
+const counted = (n) => `${n} agent${n === 1 ? '' : 's'}`;
+
+// Where a scan has got to: a row for each lane of work, and under it what its agents are doing. `room` is
+// how many lines there are for it.
+export function progressLines(p, w, tick, room = 40) {
+  const spin = SPIN[tick % SPIN.length];
+  const lanes = Object.entries(LANES).filter(([id]) => p.lanes?.[id]);
+  const working = lanes.reduce((n, [id]) => n + agentsIn(p.lanes[id]), 0);
+  const found = p.found ?? {};
+  const head = [[` ${spin} `, 'amber'], ['SCANNING ', 'brand'], [` ${took(Date.now() - p.started)}`, 'bold'], [`  ·  ${counted(working)} working  ·  ${p.prompts} prompts`, 'dim']];
+  const tally = [['   found so far  ', 'dim'], [`${found.threats ?? 0} threats`, 'tealBold'], [`  ${found.review ?? 0} review findings`, 'high'], [`  ${found.codeql ?? 0} CodeQL alerts`, 'purple']];
+  const size = Math.max(8, Math.min(18, Math.floor((w - 50) / 2)));
+  // Agent lines are the first to go when the screen is short.
+  const each = Math.max(0, Math.min(PER_LANE, Math.floor((room - 3 - lanes.length) / Math.max(1, lanes.length - 1))));
+  const rows = lanes.flatMap(([id, title]) => {
+    const l = p.lanes[id];
+    const [mark, style] = { waiting: ['◌', 'dim'], running: [spin, 'amber'], done: ['✓', 'green'] }[l.state];
+    const filled = l.state === 'done' ? size : l.total ? Math.round((Math.min(l.n, l.total) / l.total) * size) : 0;
+    const agents = Object.entries(l.agents);
+    const row = [[`   ${mark} `, style], [title.padEnd(14), l.state === 'waiting' ? 'dim' : 'bold'], ['━'.repeat(filled), l.state === 'done' ? 'green' : 'teal'], ['─'.repeat(size - filled), 'dim'],
+      [l.total && l.state === 'running' ? ` ${String(`${l.n}/${l.total}`).padEnd(7)}` : ' '.repeat(8), 'bold'],
+      [l.state === 'running' ? counted(agentsIn(l)).padEnd(11) : '', 'tealBold'],
+      [l.state === 'done' ? `done in ${took(l.ended - l.started)}` : l.state === 'waiting' ? 'waiting' : agents.length ? l.pass : l.doing, l.state === 'running' ? '' : 'dim']];
+    if (l.state !== 'running') return [row];
+    const lines = agents.slice(0, each).map(([n, a]) => [[`       #${n} `, 'purple'], [a.file ? `${a.file} ` : '', 'blue'], [a.doing, 'dim'], [` · ${took(Date.now() - a.since)}`, 'dim']]);
+    if (each && agents.length > each) lines.push([[`       +${agents.length - each} more`, 'dim']]);
+    return [row, ...lines];
+  });
+  return [head, ...rows, tally, [['   Esc stops', 'dim']]].slice(0, Math.max(1, room));
 }
 
 export function chatLines(chat, w, h, { model, tick = 0, local, progress }) {
@@ -127,7 +148,7 @@ export function chatLines(chat, w, h, { model, tick = 0, local, progress }) {
   while (width(shown) > inner - 5) shown = [...shown].slice(1).join('');
   const style = chat.busy ? 'dim' : 'brand';
   const box = [
-    ...(progress ? progressLines(progress, w, tick) : []),
+    ...(progress ? progressLines(progress, w, tick, Math.max(6, h - 8)) : []),
     chat.busy ? [[` ${SPIN[tick % SPIN.length]} working… `, 'amber'], ['Esc stops', 'dim']] : [],
     [[`╭${'─'.repeat(inner - 2)}╮`, style]],
     [['│', style], ...fit([[' ❯ ', 'brand'], [shown, ''], [' ', 'cursor'], [chat.input ? '' : ' ask about the code, or /help', 'dim']], inner - 2), ['│', style]],

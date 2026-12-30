@@ -13,3 +13,21 @@ export async function pool(items, size, work) {
   await Promise.all(Array.from({ length: Math.max(1, Math.min(size, items.length)) }, (_, i) => agent(i + 1)));
   if (failure) throw failure;
 }
+
+// At most `size` calls of `work` run at once; the rest wait their turn. Shared by agents that work side by
+// side, so that together they do not ask more of the model than it will answer.
+export function limited(work, size) {
+  let running = 0;
+  const waiting = [];
+  return async (...args) => {
+    if (running < size) running++;
+    else await new Promise((free) => waiting.push(free));
+    try { return await work(...args); }
+    finally {
+      // The place is handed straight to the next in line.
+      const next = waiting.shift();
+      if (next) next();
+      else running--;
+    }
+  };
+}

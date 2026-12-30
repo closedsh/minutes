@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { clean } from '../ui/text.js';
 import { redact } from '../shared/redact.js';
+import { limited } from '../shared/pool.js';
 
 const LANGUAGES = { javascript: /\.(m?[jt]sx?|c[jt]s)$/i, python: /\.py$/i };
 const MAX_FILES = 5000;
@@ -53,26 +54,36 @@ const run = (bin, args, { signal, onAbort, timeout = 600_000 }) => new Promise((
     err ? reject(err) : resolve();
   };
   child.on('error', done);
-  child.on('close', (code) => done(code === 0 ? null : signal?.aborted ? signal.reason : Object.assign(new Error(`CodeQL failed: ${clean(tail).trim().split('\n').at(-1)?.slice(0, 200) || `exit ${code}`}`), { output: clean(tail) })));
+  child.on('close', (code) => done(code === 0 ? null : signal?.aborted ? signal.reason : Object.assign(new Error(`CodeQL failed: ${clean(tail).trim().split('\n').at(-1)?.slice(0, 200) || `exit ${code}`}`), { output: tail.split('\n').map(clean).join('\n') })));
 });
 
-// One build at a time: the start-up build and a scan would otherwise write the same database.
-let queue = Promise.resolve();
-const inTurn = (work) => {
-  const next = queue.then(work, work);
-  queue = next.catch(() => {});
+// One thing at a time on each database: the start-up build and a scan would otherwise write the same one.
+// Different databases are worked on side by side.
+const queues = new Map();
+const inTurn = (database, work) => {
+  const next = (queues.get(database) ?? Promise.resolve()).then(work, work);
+  queues.set(database, next.catch(() => {}));
   return next;
 };
-export const buildCodeql = (root, files, readLines, options) => inTurn(() => build(root, files, readLines, options));
+// Compiling touches no database, so two queries compile at once.
+const compiling = limited((work) => work(), 2);
+// Evaluation is the slow part, and two languages may be evaluating together.
+const threads = () => `--threads=${Math.max(2, Math.floor(os.availableParallelism() / 2))}`;
 
 // Returns { dir, built, reused, missing }: the languages made now, already current, and without a CLI.
-async function build(root, files, readLines, { signal, find = findCodeql, dir = databaseDir(root) } = {}) {
+export async function buildCodeql(root, files, readLines, { signal, find = findCodeql, dir = databaseDir(root) } = {}) {
   const result = { dir, built: [], reused: [], missing: [] };
   for (const [language, extension] of Object.entries(LANGUAGES)) {
     const wanted = files.filter((f) => extension.test(f)).slice(0, MAX_FILES);
     if (!wanted.length) continue;
     const bin = find(language);
     if (!bin) { result.missing.push(language); continue; }
+    await inTurn(path.join(dir, language), () => buildOne({ language, wanted, bin, readLines, signal, dir, result }));
+  }
+  return result;
+}
+
+async function buildOne({ language, wanted, bin, readLines, signal, dir, result }) {
     signal?.throwIfAborted();
 
     const stage = fs.mkdtempSync(path.join(os.tmpdir(), 'minutes-codeql-'));
@@ -92,13 +103,13 @@ async function build(root, files, readLines, { signal, find = findCodeql, dir = 
         hash.update(`\0${file}\0${text}`);
         copied++;
       }
-      if (!copied) continue;
+      if (!copied) return;
       const database = path.join(dir, language);
       const stampFile = `${database}.stamp`;
       const stamp = hash.digest('hex');
       if (fs.existsSync(path.join(database, 'codeql-database.yml')) && fs.existsSync(stampFile) && fs.readFileSync(stampFile, 'utf8') === stamp) {
         result.reused.push(language);
-        continue;
+        return;
       }
       fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
       await run(bin, ['database', 'create', building, `--language=${language}`, `--source-root=${stage}`, '--build-mode=none', '--threads=2'], { signal, onAbort: tidy });
@@ -110,8 +121,6 @@ async function build(root, files, readLines, { signal, find = findCodeql, dir = 
     } finally {
       tidy();
     }
-  }
-  return result;
 }
 
 export function codeqlSummary({ dir, built, reused, missing }) {
@@ -158,10 +167,14 @@ export function readSarif(sarif, files, readLines) {
 const ORDER = ['critical', 'high', 'medium', 'low'];
 
 // Builds what is missing, then runs the security queries. Results are kept until the database is rebuilt.
-export async function analyzeCodeql(root, files, readLines, { signal, find = findCodeql, dir = databaseDir(root) } = {}) {
+export async function analyzeCodeql(root, files, readLines, { signal, find = findCodeql, dir = databaseDir(root), onStep = () => {} } = {}) {
   const made = await buildCodeql(root, files, readLines, { signal, find, dir });
   const found = { alerts: [], languages: [], missing: made.missing, failed: [] };
-  for (const language of [...made.built, ...made.reused]) {
+  const languages = [...made.built, ...made.reused];
+  let finished = 0;
+  // An agent for each language: one database cannot take two evaluations at once.
+  await Promise.all(languages.map(async (language, i) => {
+    onStep({ agent: i + 1, file: language, doing: 'running the published queries', n: finished, total: languages.length });
     const database = path.join(dir, language);
     const sarif = `${database}.all-cwe.sarif`;
     try {
@@ -170,8 +183,8 @@ export async function analyzeCodeql(root, files, readLines, { signal, find = fin
         const suite = path.join(dir, `${language}-all-cwe.qls`);
         fs.writeFileSync(suite, allCwe(language));
         // "local" also treats command line arguments, files and the environment as outside input.
-        await inTurn(() => run(find(language), ['database', 'analyze', database, suite,
-          '--format=sarif-latest', `--output=${partial}`, '--threads=2', '--no-download', '--threat-model=local'], { signal, timeout: 1_200_000, onAbort: () => fs.rmSync(partial, { force: true }) }));
+        await inTurn(database, () => run(find(language), ['database', 'analyze', database, suite,
+          '--format=sarif-latest', `--output=${partial}`, threads(), '--no-download', '--threat-model=local'], { signal, timeout: 1_200_000, onAbort: () => fs.rmSync(partial, { force: true }) }));
         fs.renameSync(partial, sarif);
       }
       found.alerts.push(...readSarif(JSON.parse(fs.readFileSync(sarif, 'utf8')), files, readLines));
@@ -180,7 +193,8 @@ export async function analyzeCodeql(root, files, readLines, { signal, find = fin
       signal?.throwIfAborted();
       found.failed.push(`${language}: ${err.message}`);
     }
-  }
+    onStep({ agent: i + 1, done: true, n: ++finished, total: languages.length });
+  }));
   // The catch-all "data reaches an outside library" says nothing where a query has already said what is wrong.
   const vague = (a) => a.rule.endsWith('/untrusted-data-to-external-api');
   const named = new Set(found.alerts.filter((a) => !vague(a)).map((a) => `${a.file}:${a.line}`));
@@ -194,7 +208,7 @@ export async function analyzeCodeql(root, files, readLines, { signal, find = fin
 // Compiles and runs one query that is not from the published set, against a database already built.
 // An error in the query is thrown with `compile` set to what the compiler said.
 export function runQuery(root, language, ql, files, readLines, { signal, find = findCodeql, dir = databaseDir(root) } = {}) {
-  return inTurn(async () => {
+  return (async () => {
     const bin = find(language);
     const pack = path.join(dir, 'written', language);
     fs.mkdirSync(pack, { recursive: true, mode: 0o700 });
@@ -205,14 +219,15 @@ export function runQuery(root, language, ql, files, readLines, { signal, find = 
     // The libraries come with CodeQL itself; nothing is downloaded.
     const libraries = `--additional-packs=${path.join(path.dirname(fs.realpathSync(bin)), 'qlpacks')}`;
     try {
-      await run(bin, ['query', 'compile', file, libraries, '--threads=2'], { signal, timeout: 300_000 });
+      await compiling(() => run(bin, ['query', 'compile', file, libraries, '--threads=2'], { signal, timeout: 300_000 }));
     } catch (err) {
       signal?.throwIfAborted();
       const said = (err.output ?? '').split('\n').filter((l) => /^(ERROR|WARNING: .*cannot)/.test(l)).join('\n').replaceAll(pack + path.sep, '').slice(0, 1500);
       throw Object.assign(err, { compile: said || err.message });
     }
     const sarif = `${file}.sarif`;
-    await run(bin, ['database', 'analyze', path.join(dir, language), file, libraries, '--format=sarif-latest', `--output=${sarif}`, '--threads=2', '--no-download', '--threat-model=local'], { signal, timeout: 600_000 });
+    const database = path.join(dir, language);
+    await inTurn(database, () => run(bin, ['database', 'analyze', database, file, libraries, '--format=sarif-latest', `--output=${sarif}`, threads(), '--no-download', '--threat-model=local'], { signal, timeout: 600_000 }));
     return readSarif(JSON.parse(fs.readFileSync(sarif, 'utf8')), files, readLines);
-  });
+  })();
 }

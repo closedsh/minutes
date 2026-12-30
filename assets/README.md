@@ -42,6 +42,10 @@ Drawn by the app from made-up sample data. To remake them: `uv run --with pillow
 
 ![18-threat-dfd](18-threat-dfd.png)
 
+## Components
+
+![19-components](19-components.png)
+
 ## Secure code review
 
 ![10-secure-code-review](10-secure-code-review.png)

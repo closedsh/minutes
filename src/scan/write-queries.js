@@ -3,6 +3,7 @@
 // A query can only read the database: the language has no way to run anything or to write files.
 import { languageOf } from '../analysis/codeql.js';
 import { object, oneOf, text, shape } from './model-review.js';
+import { pool } from '../shared/pool.js';
 
 const CHECKS = 4; // per language
 const TRIES = 3;
@@ -64,7 +65,7 @@ function about(data, language) {
 }
 
 // `run(language, ql)` compiles and runs one query and returns its alerts, or throws with the compiler's errors.
-export async function writeQueries({ ask, data, languages, run, signal, onStep = () => {}, onEvent = () => {} }) {
+export async function writeQueries({ ask, data, languages, run, signal, agents = 1, onStep = () => {}, onEvent = () => {} }) {
   const result = { alerts: [], tried: 0, ran: 0 };
   for (const language of languages.filter((l) => EXAMPLES[l])) {
     const facts = about(data, language);
@@ -78,17 +79,18 @@ export async function writeQueries({ ask, data, languages, run, signal, onStep =
     } catch (err) {
       if (!(err instanceof SyntaxError)) throw err;
     }
-    for (const [n, check] of checks.entries()) {
+    let finished = 0;
+    await pool(checks, agents, async (check, n, agent) => {
       signal?.throwIfAborted();
       result.tried++;
       const name = short(check.name, 80);
       let wrong = '';
       for (let attempt = 1; attempt <= TRIES; attempt++) {
-        onStep({ doing: `${attempt > 1 ? 'correcting' : 'writing'} the query "${name.slice(0, 40)}"`, n, total: checks.length });
+        onStep({ agent, doing: `${attempt > 1 ? 'correcting' : 'writing'} "${name.slice(0, 40)}"`, n: finished, total: checks.length });
         try {
           const answer = await ask(shape(`${facts}\n\nWrite a CodeQL query for ${language} that finds outside input reaching: ${short(check.sink, 300)} (${name}).\n\nThis query compiles and shows the form to keep. Change the sink, and add a source or an isBarrier predicate if this project needs one:\n\n${EXAMPLES[language]}\n\nOther forms of the sink line that compile:\n${FORMS[language].join('\n')}${wrong}\n\nAnswer with the whole query.`, { query: '<the whole query>' }),
             { ...object({ query: text }), maxTokens: 2500 });
-          onStep({ doing: `running the query "${name.slice(0, 40)}"`, n, total: checks.length });
+          onStep({ agent, doing: `running "${name.slice(0, 40)}"`, n: finished, total: checks.length });
           const alerts = await run(language, withHeader({ ...check, name }, answer.query), { signal });
           result.ran++;
           if (alerts.length > PER_QUERY) onEvent({ type: 'step', text: `AI query "${name}" matched ${alerts.length} places, so it was left out as too broad.` });
@@ -102,7 +104,8 @@ export async function writeQueries({ ask, data, languages, run, signal, onStep =
           if (attempt === TRIES) onEvent({ type: 'step', text: `AI query "${name}" did not compile after ${TRIES} tries.` });
         }
       }
-    }
+      onStep({ agent, done: true, n: ++finished, total: checks.length });
+    });
   }
   return result;
 }

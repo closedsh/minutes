@@ -110,7 +110,7 @@ export async function triage({ ask, current, apply, context, reach = () => '', r
       const { verdict, proof } = judge(answer, real);
       stats[{ confirmed: 'truePositive', rejected: 'falsePositive', unproven: 'needsReview' }[verdict]]++;
       const fix = short(answer.fix, 300) || finding.fix;
-      const note = `CodeQL ${finding.query.startsWith('ai/') ? 'query written by the AI' : 'rule'} ${finding.query}. The model calls it ${CALL[verdict]} (it may be wrong): ${short(answer.reason, 300)}`;
+      const note = `CodeQL ${finding.query.startsWith('ai/') ? 'query written by the AI' : 'rule'} ${finding.query}. The model calls it ${CALL[verdict]} (it may be wrong): ${short(answer.reason, 600)}`;
       const taint = { source: short(answer.source, 160), control: SOURCE.includes(answer.source_control) ? answer.source_control : 'unclear', sanitizer: short(answer.sanitizer, 160), proof };
       // Results are read again here, so a decision made while the model was thinking is kept.
       const data = current();

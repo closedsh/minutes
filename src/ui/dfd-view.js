@@ -25,9 +25,26 @@ function short(name, room) {
   return chars.length <= room ? chars.join('') : `${chars.slice(0, Math.max(0, room - 1)).join('')}…`;
 }
 
+// Zoomed out, a box is one line. Zoomed in, the boxes have a set size, so the diagram may be wider than the
+// screen and is moved sideways.
+export const ZOOMS = [{ name: 'small', tall: 1, step: 2 }, { name: 'fit', tall: 3, step: 4 }, { name: 'large', tall: 3, step: 4, box: 30 }, { name: 'larger', tall: 3, step: 4, box: 48 }];
+export const zoomLevel = (zoom) => ZOOMS[Math.max(0, Math.min(ZOOMS.length - 1, (zoom ?? 0) + 1))];
+
+// The part of a line of spans from column `from`, `w` wide. Every character of a drawing is one cell.
+const crop = (spans, from, w) => {
+  let at = 0;
+  return spans.flatMap(([t, style, hit]) => {
+    const chars = [...t];
+    const start = at;
+    at += chars.length;
+    const part = chars.slice(Math.max(0, from - start), Math.max(0, from + w - start)).join('');
+    return part ? [[part, style, hit]] : [];
+  });
+};
+
 // The whole diagram: external entities, processes and data stores in three columns, joined by their flows.
 // `target` gives what clicking a box does. Null if it cannot be drawn clearly in this width.
-function drawing(dfd, w, target) {
+function drawing(dfd, w, target, { tall: high, step, box: fixed }) {
   const columns = ['external', 'process', 'store'].map((kind) => elements(dfd).filter((e) => e.kind === kind));
   const column = new Map(columns.flatMap((list, c) => list.map((e) => [e.name, c])));
   const drawn = dfd.flows.filter((f) => column.has(f.from) && column.has(f.to) && f.from !== f.to && Math.abs(column.get(f.from) - column.get(f.to)) <= 1);
@@ -40,15 +57,17 @@ function drawing(dfd, w, target) {
   const keys = [0, 1].map((g) => [...new Set(drawn.map(route).filter((r) => r.g === g).map((r) => r.key))]);
   // Every box with lines in a gap has an upright of its own, so the gap is as wide as that takes.
   const gaps = keys.map((list) => Math.max(7, Math.min(12, Math.floor(w * 0.12)), list.length + 4));
-  const box = Math.min(24, Math.floor((w - gaps[0] - gaps[1]) / 3));
-  if (box < 10) return null;
+  const box = fixed ?? Math.min(high === 1 ? 20 : 24, Math.floor((w - gaps[0] - gaps[1]) / 3));
+  if (box < (high === 1 ? 8 : 10)) return null;
+  const mid = high === 1 ? 0 : 1; // the line of a box that flows leave from
   const left = [0, box + gaps[0], 2 * box + gaps[0] + gaps[1]];
   const tall = Math.max(...columns.map((c) => c.length));
+  const lower = high === 1 ? 1 : 2;
   const at = new Map();
   // The outer columns sit two lines lower, so a line leaving one box never runs on into the box facing it.
-  columns.forEach((list, c) => list.forEach((e, i) => at.set(e.name, { c, x: left[c], y: 2 + (c === 1 ? 0 : 2) + Math.floor((tall - list.length) / 2) * 4 + i * 4, e })));
+  columns.forEach((list, c) => list.forEach((e, i) => at.set(e.name, { c, x: left[c], y: 2 + (c === 1 ? 0 : lower) + Math.floor((tall - list.length) / 2) * step + i * step, e })));
 
-  const rows = tall * 4 + 3;
+  const rows = tall * step + lower + 1;
   const grid = Array.from({ length: rows }, () => Array.from({ length: left[2] + box }, () => ({ ch: ' ', style: '', bits: 0 })));
   const put = (x, y, text, style, hit) => [...text].forEach((ch, i) => { if (grid[y]?.[x + i]) grid[y][x + i] = { ch, style, target: hit, bits: 0 }; });
   const line = (x, y, bits, style) => {
@@ -75,10 +94,10 @@ function drawing(dfd, w, target) {
     const side = (node) => (node.c === g ? start : start + gaps[g] - 1);
     const x = start + 1 + keys[g].indexOf(key);
     const style = flow.crosses ? 'amber' : 'teal';
-    across(from.y + 1, side(from), x, style);
-    down(x, from.y + 1, to.y + 1, style);
-    across(to.y + 1, x, side(to), style);
-    heads.push([side(to), to.y + 1, to.c === g ? '◀' : '▶', style]);
+    across(from.y + mid, side(from), x, style);
+    down(x, from.y + mid, to.y + mid, style);
+    across(to.y + mid, x, side(to), style);
+    heads.push([side(to), to.y + mid, to.c === g ? '◀' : '▶', style]);
   }
   for (const [x, y, ch, style] of heads) put(x, y, ch, style);
 
@@ -87,6 +106,7 @@ function drawing(dfd, w, target) {
     const hit = target(e);
     const style = { external: 'blue', process: 'bold', store: 'purple' }[e.kind];
     const name = short(e.name, box - 4);
+    if (high === 1) { put(x, y, `[ ${name.padEnd(box - 4)} ]`, style, hit); continue; }
     put(x, y, `${tl}${'─'.repeat(box - 2)}${tr}`, style, hit);
     put(x, y + 1, `│ ${name.padEnd(box - 4)} │`, style, hit);
     put(x, y + 2, `${bl}${'─'.repeat(box - 2)}${br}`, style, hit);
@@ -108,11 +128,20 @@ function drawing(dfd, w, target) {
 
 const flowText = (flow, w) => wrap(`${flow.id} ${flow.from} → ${flow.to}: ${flow.data}`, w).map((t) => [[t, flow.crosses ? 'amber' : 'dim']]);
 
-export function wholeDiagram(dfd, w, target) {
-  const picture = drawing(dfd, w, target);
+// `view` holds the zoom and how far the diagram is moved sideways; the move is kept within the drawing.
+export function wholeDiagram(dfd, w, target, view = {}) {
+  const level = zoomLevel(view.zoom);
+  const picture = drawing(dfd, w, target, level);
+  const wide = picture ? picture[0].reduce((n, [t]) => n + [...t].length, 0) : 0;
+  view.pan = Math.max(0, Math.min(view.pan ?? 0, wide - w));
+  const button = (text, hit) => [text, 'bar', hit];
+  const tools = [button(' − ', { zoom: -1 }), [` zoom: ${level.name} `, 'dim'], button(' + ', { zoom: 1 }), ['  ', ''], button(view.wide ? ' z  close ' : ' z  full screen ', { wide: true })];
+  const sideways = [button(' ◀ h ', { pan: -1 }), [` move sideways ${view.pan + w}/${wide} `, 'dim'], button(' l ▶ ', { pan: 1 })];
   return [
-    ...(picture ? [...picture, [['┊ ', 'amber'], ['trust boundary   ', 'dim'], ['──▶ ', 'amber'], ['crosses it   ', 'dim'], ['──▶ ', 'teal'], ['inside', 'dim']]]
-      : wrap('Too narrow to draw this clearly. Make the column wider (drag its line, or press >), or pick one box in the list.', w).map((t) => [[t, 'amber']])),
+    tools,
+    ...(wide > w ? [sideways] : []),
+    ...(picture ? [...picture.map((line) => (wide > w ? crop(line, view.pan, w) : line)), [['┊ ', 'amber'], ['trust boundary   ', 'dim'], ['──▶ ', 'amber'], ['crosses it   ', 'dim'], ['──▶ ', 'teal'], ['inside', 'dim']]]
+      : wrap('Too narrow to draw this clearly. Press - to zoom out or z for the full screen.', w).map((t) => [[t, 'amber']])),
     [], [['FLOWS', 'brand']], ...dfd.flows.flatMap((f) => flowText(f, w)),
   ];
 }

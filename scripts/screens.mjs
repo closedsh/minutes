@@ -44,6 +44,7 @@ const dfd = {
 const threat = (id, flow, stride, severity, title, file, actor, asset, parts, mitigation) => ({
   id, stride, severity, title, files: [file], actors: [actor], assets: [asset], likelihood: { critical: 4, high: 3, medium: 2 }[severity] ?? 1, impact: severity === 'critical' ? 4 : 3,
   preconditions: [parts.prerequisites], mitigation, flow: flowLine(flows[flow]),
+  why: `The flow carries ${flows[flow][2]} into ${flows[flow][1]}, and the design shows no check of it.`, rating: `${severity === 'critical' ? 'Any signed-in user can do it, and it exposes other customers.' : 'It needs some knowledge of the app, and the harm is limited.'}`,
   description: statement({ ...parts, stride, source: demo.actors.find((a) => a.id === actor).name, asset: demo.assets.find((a) => a.id === asset).name }),
 });
 const threats = [
@@ -101,11 +102,16 @@ talk.chat.log.push(
   { kind: 'assistant', text: 'Fix the missing ownership check in api/invoices.py first.\n\n- Any signed-in user can read any invoice by changing the ID.\n- The fix is one line:\n\n```\nif inv is None or inv.owner_id != user.id:\n    raise HTTPException(404)\n```\n\nThen bind the SQL parameters in api/orders.py.' },
 );
 
-const agent = (file, doing, pass, stage, seconds) => ({ file, doing, pass, stage, round: 0, since: Date.now() - seconds * 1000 });
+const agent = (file, doing, seconds) => ({ file, doing, since: Date.now() - seconds * 1000 });
+const ago = (seconds) => Date.now() - seconds * 1000;
 const scanning = start(CHAT, {
-  scanning: 'step 8/10 · code review · 4 agents',
-  progress: { steps: 10, stage: 8, pass: 'code review', n: 3, total: 7, file: '', doing: '', limit: 4, prompts: 41, tokens: 5200, started: Date.now() - 96_000,
-    agents: { 1: agent('api/orders.py', 'looking for more', 'code review', 8, 7), 2: agent('api/refunds.py', 'looking for more', 'code review', 8, 4), 3: agent('db.py', 'looking for more', 'code review', 8, 3), 4: agent('webhooks/verify.py', 'looking for more', 'code review', 8, 9) } },
+  scanning: 'scanning · threat model 3/6 · code review 3/7 · codeql',
+  progress: { prompts: 41, started: ago(96), found: { threats: 3, review: 2, codeql: 0 }, lanes: {
+    design: { state: 'done', agents: {}, started: ago(96), ended: ago(40) },
+    threats: { state: 'running', pass: 'writing threats', n: 3, total: 6, agents: { 1: agent('api/refunds.py', 'writing threats for Refund API', 6), 2: agent('db.py', 'writing threats for Data access', 3) } },
+    review: { state: 'running', pass: 'AI code review', n: 3, total: 7, agents: { 1: agent('api/orders.py', 'looking for more', 7), 2: agent('api/refunds.py', 'looking for more', 4), 3: agent('db.py', 'looking for more', 3), 4: agent('webhooks/verify.py', 'looking for more', 9) } },
+    codeql: { state: 'running', pass: 'CodeQL code review', n: 0, total: 2, agents: { 1: agent('python', 'running the published queries', 21), 2: agent('javascript', 'running the published queries', 21) } },
+  } },
 });
 
 const graphs = press(start(GRAPHS), 'j', 'j');
@@ -113,13 +119,14 @@ const screens = {
   '01-welcome': start(CHAT),
   '02-chat': talk,
   '03-scan-progress': scanning,
-  '04-threats': section(0),
-  '05-entry-points': section(1),
-  '06-exit-points': section(2),
-  '07-threat-actors': section(3),
-  '08-assets': section(4),
-  '09-remediations': section(6),
-  '18-threat-dfd': section(5),
+  '04-threats': section(2),
+  '05-entry-points': section(3),
+  '06-exit-points': section(4),
+  '07-threat-actors': section(5),
+  '08-assets': section(6),
+  '09-remediations': section(7),
+  '18-threat-dfd': section(0),
+  '19-components': section(1),
   '10-secure-code-review': start(CODE),
   '11-graph-calls': graphs,
   '12-graph-imports': press(graphs, 'v'),

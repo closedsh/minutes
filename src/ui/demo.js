@@ -1,6 +1,13 @@
 export const demo = {
   repo: 'payments-api (made-up sample data)',
   boundaries: ['internet > API > database'],
+  components: [
+    { id: 'C1', name: 'Invoice API', category: 'API', state: 'stateless', description: 'Returns invoices to signed-in customers.', technology: 'Python, FastAPI', data: 'Invoice records', exposure: 'internet', files: ['api/invoices.py'], connects: ['Order database'], interfaces: ['GET /invoices/{invoice_id}'], why: 'A route in api/invoices.py.' },
+    { id: 'C2', name: 'Order API', category: 'API', state: 'stateless', description: 'Searches the orders of a customer.', technology: 'Python, FastAPI', data: 'Search text and orders', exposure: 'internet', files: ['api/orders.py'], connects: ['Order database'], interfaces: ['GET /orders/search'], why: 'A route in api/orders.py.' },
+    { id: 'C3', name: 'Webhook handler', category: 'Service', state: 'stateless', description: 'Receives payment events and marks orders paid.', technology: 'Python, FastAPI', data: 'Payment events', exposure: 'internet', files: ['webhooks/verify.py'], connects: ['Order database', 'Payment provider'], interfaces: ['POST /webhooks/payment'], why: 'It checks a signature from the provider.' },
+    { id: 'C4', name: 'Order database', category: 'Database', state: 'stateful', description: 'Keeps orders, invoices and refunds.', technology: 'SQL database', data: 'Orders, invoices, refunds', exposure: 'internal', files: ['db.py'], connects: [], interfaces: ['SQL'], why: 'db.py opens the connection.' },
+    { id: 'C5', name: 'Signing secret', category: 'Secrets and keys', state: 'stateful', description: 'The key that payment events are signed with.', technology: 'Environment variable', data: 'Webhook signing key', exposure: 'internal', files: ['webhooks/verify.py'], connects: ['Webhook handler'], interfaces: [], why: 'verify.py reads it to check each event.' },
+  ],
   entries: [
     { id: 'EN1', name: 'Invoice lookup', file: 'api/invoices.py', line: 40, code: '@router.get("/invoices/{invoice_id}")', data: 'invoice_id from the URL' },
     { id: 'EN2', name: 'Order search', file: 'api/orders.py', line: 19, code: 'def search(q: str,', data: 'search text from the query string' },

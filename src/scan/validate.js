@@ -22,8 +22,8 @@ export async function validate({ ask, current, apply, readLines, context = () =>
       const from = Math.max(1, finding.startLine - 30);
       const code = lines.slice(from - 1, finding.startLine + 20).map((l, n) => `${from + n}: ${redact(l)}`).join('\n');
       const path = reach({ file, startLine: finding.startLine });
-      const answer = await ask(shape(`${context(file)}\n${path}\n\nCode of ${file}:\n${code}\n\nA reviewer claims line ${finding.startLine} has this bug: "${finding.title}". Their reason: ${short(finding.why)}\n\nTry to disprove it. Look for where the value comes from, and for checks, escaping or limits before it is used. Answer "confirmed" only if outside input reaches the line and nothing stops it, or a secret is exposed. Answer "rejected" if the code shows it cannot happen. Answer "unproven" if what is shown cannot settle it.`, { verdict: VERDICTS.join(' | '), reason: '<what in the code decides it>' }),
-        object({ verdict: oneOf(VERDICTS), reason: text }));
+      const answer = await ask(shape(`${context(file)}\n${path}\n\nCode of ${file}:\n${code}\n\nA reviewer claims line ${finding.startLine} has this bug: "${finding.title}". Their reason: ${short(finding.why)}\n\nTry to disprove it. Look for where the value comes from, and for checks, escaping or limits before it is used. Answer "confirmed" only if outside input reaches the line and nothing stops it, or a secret is exposed. Answer "rejected" if the code shows it cannot happen. Answer "unproven" if what is shown cannot settle it.`, { reason: '<what in the code decides it>', verdict: VERDICTS.join(' | ') }),
+        object({ reason: text, verdict: oneOf(VERDICTS) }));
       const verdict = VERDICTS.includes(answer.verdict) ? answer.verdict : 'unproven';
       stats[verdict]++;
       // Results are read again here, so a decision made while the model was thinking is kept.
@@ -31,10 +31,12 @@ export async function validate({ ask, current, apply, readLines, context = () =>
       const result = data.codeResults[file];
       const findings = result.findings.flatMap((f) => {
         if (f.startLine !== finding.startLine || !waiting(f)) return [f];
-        return verdict === 'rejected' ? [] : [{ ...f, verdict, note: short(answer.reason), reach: path }];
+        return verdict === 'rejected' ? [] : [{ ...f, verdict, note: short(answer.reason, 500), reach: path }];
       });
       apply({ ...data, codeResults: { ...data.codeResults, [file]: { ...result, findings } } });
       onEvent({ type: 'verdict', pass: 'review', file, line: finding.startLine, title: finding.title, kept: verdict !== 'rejected' });
+      // A rejected claim is not kept, so this is the only place its reason can be read.
+      if (verdict === 'rejected') onEvent({ type: 'step', text: `Rejected "${finding.title}" at ${file}:${finding.startLine}: ${short(answer.reason) || 'no reason given'}` });
     } catch (err) {
       if (!(err instanceof SyntaxError)) throw err;
     } finally {
@@ -53,6 +55,6 @@ export function corroborate(data) {
     ...data,
     findings: data.findings.map((f) => (f.by === 'codeql' ? { ...f, also: model.some((m) => near(m, f)) ? 'the AI review' : '' } : f)),
     codeResults: Object.fromEntries(Object.entries(data.codeResults ?? {}).map(([file, r]) => [file, { ...r,
-      findings: r.findings.map((f) => (f.by !== 'model' ? f : codeql.some((c) => c.verdict !== 'rejected' && near(c, { ...f, file })) ? { ...f, also: 'CodeQL', verdict: 'confirmed' } : { ...f, also: '' })) }])),
+      findings: r.findings.map((f) => (f.by !== 'model' ? f : codeql.some((c) => c.verdict !== 'rejected' && near(c, { ...f, file })) ? { ...f, also: 'CodeQL', verdict: 'confirmed', ...(f.verdict !== 'confirmed' && { note: `${f.note ? `${f.note} ` : ''}Confirmed because CodeQL found the same place on its own.` }) } : { ...f, also: '' })) }])),
   };
 }

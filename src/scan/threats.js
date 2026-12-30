@@ -40,13 +40,13 @@ export async function designThreats({ ask, files, current, apply, knowledge, bri
         lld.some(([, d]) => d.missing.length) && `Missing controls: ${lld.flatMap(([, d]) => d.missing).join('; ')}`,
         `Threat actors: ${actors.map((a) => a.name).join(', ')}`, `Assets: ${assets.map((a) => a.name).join(', ')}`].filter(Boolean).join('\n').slice(0, 6000);
       const ids = flows.map((f) => f.id);
-      const fields = { title: text, stride: oneOf(STRIDE), severity: oneOf(SEVERITY), likelihood: oneOf(LIKELIHOOD), actor: oneOf(actors.map((a) => a.name)), asset: oneOf(assets.map((a) => a.name)), prerequisites: text, action: text, impact: text, goal: oneOf(GOALS), fix: text, ...(process && ids.length && { flow: oneOf(ids) }) };
+      const fields = { title: text, stride: oneOf(STRIDE), severity: oneOf(SEVERITY), likelihood: oneOf(LIKELIHOOD), actor: oneOf(actors.map((a) => a.name)), asset: oneOf(assets.map((a) => a.name)), prerequisites: text, action: text, impact: text, goal: oneOf(GOALS), fix: text, why: text, rating: text, ...(process && ids.length && { flow: oneOf(ids) }) };
       const example = { items: [Object.fromEntries(Object.entries(fields).map(([k, v]) => [k, v.enum ? v.enum.join(' | ') : `<${k}>`]))] };
       const what = process
         ? 'Using only this, apply STRIDE to the data flow diagram around this process and list its threats. A process can have all six kinds; a data flow can be tampered with, disclosed or denied; a data store can also be repudiated; an external entity can be spoofed or deny what it did. Look first at flows that cross a trust boundary. Name the flow each threat uses.'
         : 'Look at the diagram as a whole: authentication, authorization between users, secrets, configuration, dependencies, logging and how separate weaknesses combine. List the threats to it.';
-      const answer = await ask(shape(`${design}\n\n${what} For each threat, severity is how bad the harm is, and likelihood is how easy it is for that actor to do it here. ${PARTS} Use an empty list if there is nothing more.`, example),
-        object({ items: { type: 'array', maxItems: 4, items: object(fields) } }));
+      const answer = await ask(shape(`${design}\n\n${what} For each threat, severity is how bad the harm is, and likelihood is how easy it is for that actor to do it here. In "why", name the data flow, function or missing control in the design that makes the threat possible. In "rating", say why you chose that severity and likelihood. ${PARTS} Use an empty list if there is nothing more.`, example),
+        { maxTokens: 2500, ...object({ items: { type: 'array', maxItems: 4, items: object(fields) } }) });
       for (let item of answer.items ?? []) {
         if (!short(item.title)) continue;
         // Parts that break the sentence are asked for once more, and dropped if they still do.
@@ -66,7 +66,7 @@ export async function designThreats({ ask, files, current, apply, knowledge, bri
         const id = `D-${hashOf([process?.name ?? 'project', stride, short(item.title, 80).toLowerCase()]).slice(0, 6)}`;
         made.set(id, {
           threat: { id, stride, severity, title: short(item.title, 80), description: statement({ ...item, source: actor?.name, asset: asset?.name, stride }), files: flow?.file ? [flow.file] : (process?.files ?? []).slice(0, 5),
-            ...(flow && { flow: flowLine(flow) }), actors: actor ? [actor.id] : [], assets: asset ? [asset.id] : [], likelihood: LIKELIHOOD.indexOf(item.likelihood) + 1 || Math.max(1, rank - 1), impact: rank, preconditions: item.prerequisites ? [short(item.prerequisites)] : [], mitigation: short(item.fix, 300) },
+            ...(flow && { flow: flowLine(flow) }), actors: actor ? [actor.id] : [], assets: asset ? [asset.id] : [], likelihood: LIKELIHOOD.indexOf(item.likelihood) + 1 || Math.max(1, rank - 1), impact: rank, preconditions: item.prerequisites ? [short(item.prerequisites)] : [], mitigation: short(item.fix, 300), why: short(item.why, 400), rating: short(item.rating, 300) },
           actor, asset,
         });
       }

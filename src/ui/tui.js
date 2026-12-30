@@ -6,7 +6,9 @@ import { mergeReview } from '../scan/merge.js';
 import { remediationPlan } from './artifacts.js';
 import { hashOf } from '../shared/hash.js';
 import { chatKey, chatEvent } from './chat-view.js';
+import { isWide } from './threat-model.js';
 import { runPipeline, STEPS } from '../scan/pipeline.js';
+import { LANES } from './chat-view.js';
 import { INSTALL } from '../analysis/knowledge.js';
 import { codeqlSummary } from '../analysis/codeql.js';
 import { writeReports } from './artifacts.js';
@@ -166,33 +168,46 @@ export function runTui(data, { onChange = () => {}, onCodeChange = () => {}, onM
       try {
         const files = scanner.files();
         state = { ...state, data: { ...state.data, files }, code: newCodeReview(), graphs: newGraphs() };
-        // Progress: what is being worked on, and how the current prompt is going.
-        const progress = { steps: STEPS.length, n: 0, total: 0, file: '', pass: '', doing: 'loading the model', prompts: 0, tokens: 0, since: Date.now(), started: Date.now(), limit: scanner.agents(prefs), agents: {} };
+        // Progress: a lane of work for each part of the scan, each with its own agents.
+        const progress = { steps: STEPS.length, prompts: 0, tokens: 0, started: Date.now(), limit: scanner.agents(prefs), found: {}, lanes: {} };
+        for (const id of ['design', 'components', 'threats', 'review', ...(prefs.codeql ? ['codeql'] : [])]) progress.lanes[id] = { state: 'waiting', pass: '', doing: '', n: 0, total: 0, agents: {} };
         state = { ...state, scanning: 'model: loading…', progress };
         reviewTimer = setInterval(() => { state.tick++; draw(); }, 500);
         // Each agent keeps its own line until it finishes its file.
-        const step = ({ agent, done, ...next }) => {
-          if (done) delete progress.agents[agent];
-          else if (agent) progress.agents[agent] = { ...next, since: Date.now() };
-          else progress.agents = {};
-          Object.assign(progress, next, { since: Date.now() });
-          const running = Object.keys(progress.agents).length;
-          state = { ...state, scanning: `step ${progress.stage}/${STEPS.length} · ${progress.pass}${running ? ` · ${running} agent${running > 1 ? 's' : ''}` : ''}` };
+        const step = ({ lane: id, agent, done, end, ...next }) => {
+          const lane = progress.lanes[id];
+          if (!lane) return;
+          if (end) {
+            // A lane with nothing to do ends without having started.
+            Object.assign(lane, { state: 'done', agents: {}, started: lane.started ?? Date.now(), ended: Date.now() });
+          } else {
+            if (done) delete lane.agents[agent];
+            else if (agent) lane.agents[agent] = { ...next, since: Date.now() };
+            else lane.agents = {};
+            Object.assign(lane, next, { idle: next.idle ?? false, state: 'running', started: lane.started ?? Date.now() });
+          }
+          const running = Object.entries(progress.lanes).filter(([, l]) => l.state === 'running').map(([name, l]) => `${LANES[name].toLowerCase()}${l.total ? ` ${l.n}/${l.total}` : ''}`);
+          state = { ...state, scanning: `scanning · ${running.join(' · ') || 'finishing'}` };
           draw();
         };
+        const count = (data) => ({
+          threats: data.threats.length,
+          review: Object.values(data.codeResults ?? {}).reduce((n, r) => n + r.findings.length, 0),
+          codeql: data.findings.filter((f) => f.by === 'codeql').length,
+        });
+        progress.found = count(state.data);
         const prompt = () => Object.assign(progress, { prompts: progress.prompts + 1, tokens: 0 });
         const token = () => { progress.tokens++; };
         draw();
         const stats = await runPipeline({
           ask: (text, schema) => { prompt(); return scanner.ask(text, schema, controller.signal, token, prefs); },
-          files, readLines: scanner.readLines, knowledge: scanner.knowledge, memory: scanner.memory, codeql: prefs.codeql ? scanner.analyze : undefined, query: prefs.codeql ? scanner.query : undefined, force, signal: controller.signal, model: scanner.model(prefs), agents: progress.limit,
+          files, readLines: scanner.readLines, knowledge: scanner.knowledge, memory: scanner.memory, codeql: prefs.codeql ? scanner.analyze : undefined, query: prefs.codeql ? scanner.query : undefined, points: prefs.codeql ? scanner.points : undefined, force, signal: controller.signal, model: scanner.model(prefs), agents: progress.limit,
           current: () => state.data,
-          apply: (next) => { keep(next); state = { ...state, data: next }; onData(next); draw(); },
+          apply: (next) => { keep(next); progress.found = count(next); state = { ...state, data: next }; onData(next); draw(); },
           onStep: step,
           onEvent: (e) => {
+            // What each agent raises and judges shows in the panel's counts, not as a line each.
             if (e.type === 'step') log(e.text, 'tool');
-            else if (e.type === 'raised') log(`${e.file} · ${e.pass} round ${e.round}: ${e.count} to check`, 'tool');
-            else log(`${e.kept ? '✓ kept' : '✗ dropped'} line ${e.line}: ${e.title}`, 'result');
           },
         });
         log(stats.files ? `Scan finished. CodeQL alerts: ${stats.alerts}. AI review: ${stats.review.proposed} raised; validation confirmed ${stats.review.confirmed}, left ${stats.review.unproven} unproven, rejected ${stats.review.rejected}. Threats: ${stats.threats}.${stats.left ? ` ${stats.left} file(s) wait for the next scan.` : ''}` : 'No source files to scan.');
@@ -444,12 +459,13 @@ export function runTui(data, { onChange = () => {}, onCodeChange = () => {}, onM
           return draw();
         }
         if (scanner && !report && key.name === 'r' && (state.tab === CODE || state.tab === THREATS)) return startScan(true);
-        if (!report && key.name === 'escape' && scanning && state.tab !== CHAT) return scanning.abort();
+        const closing = !report && key.name === 'escape' && state.tab === THREATS && isWide(state.tm); // only the full screen
+        if (!report && key.name === 'escape' && scanning && state.tab !== CHAT && !closing) return scanning.abort();
         if (state.tab === CODE && !report && key.name === 'r') return startReview();
         if (state.tab === THREATS && !report && key.name === 'r') return reviewThreatNow();
-        if ((state.tab === CODE || state.tab === THREATS) && !report && key.name === 'escape' && reviewing) return reviewing.abort();
+        if ((state.tab === CODE || state.tab === THREATS) && !report && key.name === 'escape' && reviewing && !closing) return reviewing.abort();
         let next = state;
-        if (!report) next = update(state, /^[0-9?[\]]$/.test(ch) ? ch : key.name);
+        if (!report) next = update(state, /^[0-9?[\]+-]$/.test(ch) ? ch : key.name);
         else if (report.wheel) next = update(state, report.wheel);
         else if (report.click) next = click(state, report.click, stdout.columns, stdout.rows);
         else return;

@@ -21,6 +21,15 @@ ollama pull qwen2.5-coder:7b
 
 [Read the script](install.sh) before you run it. It installs the package with `npm`. It does not use `sudo`.
 
+## Update
+
+```sh
+minutes update
+```
+
+This installs the latest version. In a git checkout it runs `git pull` instead, and stops if you have changes that are not committed.
+`minutes --version` shows your version.
+
 ## Start
 
 1. Go to your project folder.
@@ -58,7 +67,20 @@ Each threat is one sentence in the AWS threat grammar:
 
 The tab also shows entry points, exit points, actors, assets and remediations.
 
+**COMPONENTS** is the inventory of the system, as a cloud architect writes it: services, databases, queues, secrets, outside services and more. The AI reads the source, configuration and infrastructure files to make it. Press `v`, or click, to show all, stateless or stateful components. The AI can miss components or get them wrong.
+
+![Components](assets/19-components.png)
+
 **DFD** draws the data flow diagram. Click a box to see only the flows of that box.
+
+If the diagram does not fit, use these keys. You can also click the buttons above the diagram.
+
+| Key | Action |
+| --- | --- |
+| `-` | Zoom out. Each box becomes one line. |
+| `+` | Zoom in. The boxes show longer names. |
+| `h` `l` | Move left or right when the diagram is wider than the screen. |
+| `z` | Show the diagram on the full screen. Press `z` or Esc to close it. |
 If the diagram does not show, make the column wider.
 
 ![Data flow diagram](assets/18-threat-dfd.png)
@@ -217,3 +239,9 @@ After the AI review, minutes does a second review with CodeQL:
 
 No alert is hidden. A false positive goes to the end of the list. Press `f` to dismiss it.
 The model can be wrong. This works for JavaScript, TypeScript and Python.
+
+## Entry and exit points
+
+CodeQL lists API routes, request inputs and data calls in all your JavaScript, TypeScript and Python files.
+The model adds points that it sees in your own code. Then it reads the code at each point and checks it.
+A point that the model does not confirm shows as **unconfirmed**.

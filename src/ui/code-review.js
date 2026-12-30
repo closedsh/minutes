@@ -124,18 +124,26 @@ export function codeColumns(data, code, widths, height, tick, compact = false) {
   const left = [];
   let from = 0;
   let to = 0;
+  // Numbered as listed, with the lines under a title set in to match.
+  const digits = String(Math.max(1, all.length)).length;
+  const under = ' '.repeat(digits + 2);
+  let chosen = 0;
   all.forEach((f, i) => {
     const on = f.at.file === code.file && f.at.pick === code.pick;
     const target = { finding: i };
     const mark = [on ? '▌' : ' ', 'teal', target];
-    if (on) from = left.length;
-    wrap(`${f.severity.toUpperCase()}  ${f.tag ? `[${f.tag}] ` : ''}${f.title}`, widths[0] - 3)
-      .forEach((t, n) => left.push([mark, [` ${t}`, n ? (on ? 'bold' : '') : f.severity, target]]));
+    if (on) { from = left.length; chosen = i + 1; }
+    wrap(`${f.severity.toUpperCase()}  ${f.tag ? `[${f.tag}] ` : ''}${f.title}`, widths[0] - 3 - under.length)
+      .forEach((t, n) => left.push([mark, [n ? ` ${under}` : ` ${String(i + 1).padStart(digits)}. `, on ? 'bold' : 'dim', target], [t, n ? (on ? 'bold' : '') : f.severity, target]]));
     const [label, style] = STATUS[f.decision ?? 'open'];
     // An open finding that has been validated shows the verdict in place of "open".
     const said = f.by === 'codeql' ? CALL[f.verdict] : f.verdict;
     const state = !f.decision && f.verdict ? [`● ${said}`, { confirmed: 'green', rejected: 'dim' }[f.verdict] ?? 'amber'] : [label, style];
-    left.push([mark, [` ${f.file.split('/').at(-1)}:${f.startLine}  `, 'dim', target], [...state, target]]);
+    // The verdict is shown whole: beside the place if both fit, or else on a line of its own.
+    const place = `${f.file.split('/').at(-1)}:${f.startLine}`;
+    const beside = 3 + under.length + [...place].length + 2 + [...state[0]].length < widths[0];
+    if (beside) left.push([mark, [` ${under}${place}  `, 'dim', target], [...state, target]]);
+    else left.push([mark, [` ${under}${place}`, 'dim', target]], [mark, [` ${under}`, '', target], [...state, target]]);
     if (on) to = left.length;
     if (!compact) left.push([]);
   });
@@ -221,6 +229,7 @@ export function codeColumns(data, code, widths, height, tick, compact = false) {
   } else if (!code.busy) para('Not reviewed yet. Press r to review this file.', 'dim');
   code.detail = Math.min(code.detail, Math.max(0, right.length - height));
 
+  if (chosen) titles[0] += `  ${chosen} of ${all.length}`;
   return {
     titles,
     blocks: [left.slice((code.findTop = inView(code.findTop, from, to, height, left.length))), middle, right.slice(code.detail).map((spans) => fit(spans, w + 1))],

@@ -6,14 +6,19 @@ import { parseArgs } from 'node:util';
 const HELP = `Usage: minutes [folder]        open the app on a folder (default: this one); /scan scans it
        minutes scan [folder]   scan and write the reports, without opening the app
        minutes demo            the app on made-up sample data
+       minutes update          get the latest version (--force installs it again)
+       minutes --version       show the version
 
 The model is local (qwen2.5-coder 7B through Ollama) unless SETTINGS has a proxy URL; then code is sent to that proxy.
 Results are saved in <folder>/.harness/`;
 
 async function main() {
-  const { values, positionals } = parseArgs({ allowPositionals: true, options: { name: { type: 'string' }, help: { type: 'boolean', short: 'h' } } });
+  const { values, positionals } = parseArgs({ allowPositionals: true, options: { name: { type: 'string' }, force: { type: 'boolean' }, version: { type: 'boolean', short: 'v' }, help: { type: 'boolean', short: 'h' } } });
   if (values.help) return console.log(HELP);
   const [first = '.', second] = positionals;
+  // A folder with one of these names is opened as ./update.
+  if (values.version) return console.log(JSON.parse((await import('node:fs')).readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version);
+  if (first === 'update') return (await import('../src/project/update.js')).update({ force: values.force });
   const { runTui } = await import('../src/ui/tui.js');
 
   if (first === 'demo') {
@@ -43,10 +48,11 @@ async function main() {
     if (prefs.apiUrl) console.error(clean(`Sending code to the proxy at ${prefs.apiUrl}.`));
     const { buildKnowledge } = await import('../src/analysis/knowledge.js');
     const { analyzeCodeql, runQuery } = await import('../src/analysis/codeql.js');
+    const { findPoints } = await import('../src/analysis/endpoints.js');
     const { openMemory } = await import('../src/scan/memory.js');
     let latest = { ...data, files: repo.list() };
     const save = () => { persistModel(latest); persist(latest); persistCode(latest); };
-    const stats = await runPipeline({ ask: (prompt, schema) => ask(prompt, schema, undefined, undefined, prefs), model: idOf(prefs), agents: agentsOf(prefs), knowledge: buildKnowledge, memory: openMemory(repo.root), codeql: prefs.codeql ? (files, readLines, options) => analyzeCodeql(repo.root, files, readLines, options) : undefined, query: prefs.codeql ? (language, ql, files, readLines, options) => runQuery(repo.root, language, ql, files, readLines, options) : undefined, files: repo.list(), readLines: repo.readLines, current: () => latest, apply: (next) => { latest = next; save(); }, onStep: (s) => s.done || console.error(clean(`  step ${s.stage}/10 ${s.pass} ${s.agent ? `[agent ${s.agent}] ${s.file} ` : ''}· ${s.doing}`)), onEvent: (e) => e.type === 'step' && console.error(clean(e.text)) });
+    const stats = await runPipeline({ ask: (prompt, schema) => ask(prompt, schema, undefined, undefined, prefs), model: idOf(prefs), agents: agentsOf(prefs), knowledge: buildKnowledge, memory: openMemory(repo.root), codeql: prefs.codeql ? (files, readLines, options) => analyzeCodeql(repo.root, files, readLines, options) : undefined, query: prefs.codeql ? (language, ql, files, readLines, options) => runQuery(repo.root, language, ql, files, readLines, options) : undefined, points: prefs.codeql ? (files, readLines, options) => findPoints(repo.root, files, readLines, options) : undefined, files: repo.list(), readLines: repo.readLines, current: () => latest, apply: (next) => { latest = next; save(); }, onStep: (s) => s.done || s.end || console.error(clean(`  step ${s.stage}/10 ${s.pass} ${s.agent ? `[agent ${s.agent}] ${s.file} ` : ''}· ${s.doing}`)), onEvent: (e) => e.type === 'step' && console.error(clean(e.text)) });
     writeReports(latest);
     console.log(`${stats.files} file(s). CodeQL alerts ${stats.alerts}, AI review ${stats.review.proposed} raised, ${stats.review.confirmed} confirmed, ${stats.review.rejected} rejected, threats ${stats.threats}. Reports are in .harness/artifacts.`);
     if (!stats.analysed.length) console.log('CodeQL did not run, so the review is the model’s alone.');
@@ -58,13 +64,14 @@ async function main() {
   const { inGit } = await import('../src/project/repo.js');
   const { buildCodeql, analyzeCodeql, runQuery } = await import('../src/analysis/codeql.js');
   const { openMemory } = await import('../src/scan/memory.js');
+  const { findPoints } = await import('../src/analysis/endpoints.js');
   const memory = openMemory(repo.root);
   let live = data;
   const chat = createModelChat({ repo, getData: () => live, memory });
   return runTui(data, {
     onChange: persist, onCodeChange: persistCode, onModelChange: persistModel, chat, modelName: labelOf, testModel: testConnection, listModels, session: values.name ?? repo.name,
     onData: (next) => { live = next; },
-    scanner: { memory, files: () => repo.list(), readLines: repo.readLines, ask, model: idOf, agents: agentsOf, knowledge: buildKnowledge, git: inGit(repo.root), analyze: (files, readLines, options) => analyzeCodeql(repo.root, files, readLines, options), query: (language, ql, files, readLines, options) => runQuery(repo.root, language, ql, files, readLines, options), codeql: (files, readLines, options) => buildCodeql(repo.root, files, readLines, options), blocked: tooBroad ? 'This is your whole home folder or disk. Start minutes inside a project to scan it.' : '' },
+    scanner: { memory, files: () => repo.list(), readLines: repo.readLines, ask, model: idOf, agents: agentsOf, knowledge: buildKnowledge, git: inGit(repo.root), analyze: (files, readLines, options) => analyzeCodeql(repo.root, files, readLines, options), query: (language, ql, files, readLines, options) => runQuery(repo.root, language, ql, files, readLines, options), points: (files, readLines, options) => findPoints(repo.root, files, readLines, options), codeql: (files, readLines, options) => buildCodeql(repo.root, files, readLines, options), blocked: tooBroad ? 'This is your whole home folder or disk. Start minutes inside a project to scan it.' : '' },
   });
 }
 

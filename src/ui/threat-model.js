@@ -1,11 +1,13 @@
 // The THREAT MODEL tab: six linked sections over one set of data. No terminal access here.
-import { fit, wrap, clean, width, inView } from './text.js';
+import { fit, wrap, clean, width } from './text.js';
 import { STRIDE } from '../project/schema.js';
-import { elements, flowsOf, mark, wholeDiagram, aroundElement } from './dfd-view.js';
+import { elements, flowsOf, mark, wholeDiagram, aroundElement, ZOOMS } from './dfd-view.js';
 
-export const SECTIONS = ['THREATS', 'ENTRY POINTS', 'EXIT POINTS', 'ACTORS', 'ASSETS', 'DFD', 'REMEDIATIONS'];
-const TYPES = ['threat', 'entry', 'exit', 'actor', 'asset', 'dfd', 'fix'];
-const [THREAT_SECTION, FIX_SECTION] = [0, 6];
+export const SECTIONS = ['DFD', 'COMPONENTS', 'THREATS', 'ENTRY POINTS', 'EXIT POINTS', 'ACTORS', 'ASSETS', 'REMEDIATIONS'];
+const TYPES = ['dfd', 'component', 'threat', 'entry', 'exit', 'actor', 'asset', 'fix'];
+const [COMPONENT_SECTION, THREAT_SECTION, FIX_SECTION] = [1, 2, 7];
+// The sub-tabs of COMPONENTS.
+export const KINDS = ['all', 'stateless', 'stateful'];
 // The first line of the DFD section is the whole picture, the rest are its elements.
 const WHOLE = { id: 'all', kind: 'all', name: 'Whole diagram', files: [] };
 const diagramItems = (data) => (data.dfd ? [WHOLE, ...elements(data.dfd)] : []);
@@ -16,7 +18,7 @@ const SHORT = { critical: 'CRIT', high: 'HIGH', medium: 'MED', low: 'LOW' };
 const FIX = { todo: ['to do', 'amber'], doing: ['doing', 'blue'], done: ['done', 'green'], accepted: ['risk kept', 'dim'] };
 const SPIN = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏';
 
-export const newModel = () => ({ section: 0, pos: [0, 0, 0, 0, 0, 0, 0], column: 0, finding: 0, link: 0, scroll: 0, history: [], note: '', busy: null, form: null });
+export const newModel = () => ({ section: 0, pos: [0, 0, 0, 0, 0, 0, 0, 0], kind: 0, column: 0, finding: 0, link: 0, scroll: 0, history: [], note: '', busy: null, form: null, zoom: 0, pan: 0, wide: false });
 
 const bySeverity = (a, b) => SEVERITIES.indexOf(a.severity) - SEVERITIES.indexOf(b.severity);
 
@@ -50,7 +52,9 @@ export const patchOf = (f) => f.remediation ?? { title: f.fix, before: '', after
 const findingsIn = (data, id) => everyFinding(data).filter((f) => f.threats.includes(id));
 
 // The ids listed in a section, in display order.
-export function items(data, section) {
+export function items(data, section, kind = 0) {
+  // Stateless first, then stateful, unless only one of them is asked for.
+  if (section === COMPONENT_SECTION) return KINDS.slice(1).filter((k) => !kind || k === KINDS[kind]).flatMap((k) => (data.components ?? []).filter((c) => c.state === k).map((c) => c.id));
   if (section === THREAT_SECTION) return [...data.threats].sort(bySeverity).map((t) => t.id);
   const type = TYPES[section];
   if (POINTS[type]) return (data[POINTS[type]] ?? []).map((p) => p.id);
@@ -62,13 +66,14 @@ export function items(data, section) {
 }
 
 export function selected(data, m) {
-  const ids = items(data, m.section);
+  const ids = items(data, m.section, m.kind);
   const id = ids[Math.min(m.pos[m.section], ids.length - 1)];
   return id === undefined ? null : { type: TYPES[m.section], id };
 }
 
 const find = (data, { type, id }) => (type === 'threat' ? data.threats.find((t) => t.id === id)
   : POINTS[type] ? data[POINTS[type]]?.find((p) => p.id === id)
+  : type === 'component' ? data.components?.find((c) => c.id === id)
   : type === 'actor' ? data.actors?.find((a) => a.id === id)
   : type === 'asset' ? data.assets?.find((a) => a.id === id)
   : type === 'dfd' ? diagramItems(data).find((e) => e.id === id)
@@ -99,12 +104,14 @@ export function related(data, ref) {
     : ref.type === 'actor' ? t.actors?.includes(ref.id)
     : ref.type === 'asset' ? t.assets?.includes(ref.id)
     : POINTS[ref.type] ? t.files.includes(item.file)
+    : ref.type === 'component' ? t.files.some((f) => item.files.includes(f))
     // A threat names the flow it uses, and a process also owns the threats to its files.
     : ref.type === 'dfd' ? flowsFor(data, item).some((f) => t.flow?.startsWith(`${f.id}:`)) || t.files.some((f) => item.files.includes(f))
     : item.threats.includes(t.id)));
   const findings = !item ? [] : isFinding ? [item]
     : ref.type === 'threat' ? findingsIn(data, ref.id)
     : POINTS[ref.type] ? everyFinding(data).filter((f) => f.file === item.file)
+    : ref.type === 'component' ? everyFinding(data).filter((f) => item.files.includes(f.file))
     : everyFinding(data).filter((f) => threats.some((t) => f.threats.includes(t.id)));
   const ids = (type, list) => [...new Set(list)].map((id) => ({ type, id })).filter((r) => find(data, r));
   // Entry and exit points belong to the threats that name their file.
@@ -126,7 +133,7 @@ function label(data, ref) {
   const item = find(data, ref);
   if (ref.type === 'threat') return [item.title, item.severity];
   if (ref.type === 'dfd') return [item.name, 'teal'];
-  if (ref.type === 'actor' || ref.type === 'asset' || POINTS[ref.type]) return [item.name, 'teal'];
+  if (ref.type === 'component' || ref.type === 'actor' || ref.type === 'asset' || POINTS[ref.type]) return [item.name, 'teal'];
   if (ref.type === 'finding') return [item.title, item.decision ? 'dim' : item.severity];
   return [patchOf(item).title, FIX[fixStatus(item)][1]];
 }
@@ -140,7 +147,7 @@ export function links(data, m) {
   // Code lives on the SECURE CODE REVIEW tab, so those links lead out of this one.
   const finding = all.finding.map((r) => find(data, r));
   const named = ref.type === 'finding' || ref.type === 'fix' ? [] : all.threat.flatMap((r) => find(data, r).files);
-  const own = POINTS[ref.type] ? [find(data, ref).file] : ref.type === 'dfd' ? find(data, ref).files : [];
+  const own = POINTS[ref.type] ? [find(data, ref).file] : ref.type === 'dfd' || ref.type === 'component' ? find(data, ref).files : [];
   all.code = [...new Set([...own, ...finding.map((f) => f.file), ...named])]
     .map((id) => ({ type: 'code', id, title: finding.find((f) => f.file === id)?.title }));
   return groups.filter(([type]) => type !== ref.type).flatMap(([type, heading]) => all[type].map((r) => ({ ...r, heading })));
@@ -153,14 +160,26 @@ export function follow(data, m, target) {
   if (at < 0) return m;
   const pos = [...m.pos];
   pos[section] = at;
-  return { ...m, section, pos, column: 0, link: 0, scroll: 0, note: '', history: [...m.history, { section: m.section, pos: m.pos, finding: m.finding }].slice(-50) };
+  return { ...m, section, pos, kind: 0, column: 0, link: 0, scroll: 0, note: '', history: [...m.history, { section: m.section, pos: m.pos, finding: m.finding }].slice(-50) };
 }
 
-export const setSection = (m, n) => ({ ...m, section: (n + SECTIONS.length) % SECTIONS.length, column: 0, finding: 0, link: 0, scroll: 0, note: '' });
+export const zoomBy = (m, by) => ({ ...m, zoom: Math.max(-1, Math.min(ZOOMS.length - 2, m.zoom + by)), pan: 0, scroll: 0 });
+export const panBy = (m, by) => ({ ...m, pan: Math.max(0, m.pan + by * 12) });
+// The diagram with the whole screen to itself, or back among the columns.
+export const toggleWide = (m) => ({ ...m, wide: !m.wide, column: m.wide ? 0 : 1 });
+export const isWide = (m) => m.wide && m.section === TYPES.indexOf('dfd') && !m.form;
+
+export const setSection = (m, n) => ({ ...m, wide: false, section: (n + SECTIONS.length) % SECTIONS.length, column: 0, finding: 0, link: 0, scroll: 0, note: '' });
+
+export const setKind = (m, kind) => {
+  const pos = [...m.pos];
+  pos[COMPONENT_SECTION] = 0;
+  return { ...m, kind: (kind + KINDS.length) % KINDS.length, pos, column: 0, finding: 0, link: 0, scroll: 0 };
+};
 
 export function setPos(data, m, n) {
   const pos = [...m.pos];
-  pos[m.section] = Math.max(0, Math.min(items(data, m.section).length - 1, n));
+  pos[m.section] = Math.max(0, Math.min(items(data, m.section, m.kind).length - 1, n));
   return { ...m, pos, finding: 0, link: 0, scroll: 0, note: '' };
 }
 
@@ -261,6 +280,14 @@ export function modelKey(data, m, key) {
   const ref = selected(data, m);
   const item = ref && find(data, ref);
   if (key === ']' || key === '[') return to(setSection(m, m.section + (key === ']' ? 1 : -1)));
+  if (m.section === COMPONENT_SECTION && key === 'v') return to(setKind(m, m.kind + 1));
+  if (m.section === TYPES.indexOf('dfd')) {
+    if (key === '+' || key === '-') return to(zoomBy(m, key === '+' ? 1 : -1));
+    if (key === 'h' || key === 'l') return to(panBy(m, key === 'l' ? 1 : -1));
+    if (key === 'z' || (key === 'escape' && m.wide)) return to(toggleWide(m));
+    // With the list hidden there is no other column to go to.
+    if (m.wide && ['tab', 'left', 'right'].includes(key)) return to(m);
+  }
   if (key === 'tab' || key === 'right') return to({ ...m, column: (m.column + 1) % 3 });
   if (key === 'left') return to({ ...m, column: (m.column + 2) % 3 });
   if (delta && m.column === 0) return to(setPos(data, m, m.pos[m.section] + delta));
@@ -304,14 +331,23 @@ export function modelKey(data, m, key) {
   return to(m);
 }
 
+// Short enough for the list; the detail names them in full.
+const SHORT_STRIDE = { 'Information disclosure': 'Disclosure', 'Elevation of privilege': 'Privilege', 'Denial of service': 'Denial' };
 const meter = (n) => (n ? '●'.repeat(Math.max(0, Math.min(4, n))) + '○'.repeat(Math.max(0, 4 - n)) : '?');
 
 function rowOf(data, ref) {
+  if (ref.type === 'component') {
+    const c = find(data, ref);
+    return ['', '', c.name, `${c.category} · ${c.state}`];
+  }
   const item = find(data, ref);
   const all = related(data, ref);
   const count = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
-  if (ref.type === 'threat') return [SHORT[item.severity], item.severity, item.title, all.finding.length ? `${item.stride} · ${count(all.finding.length, 'code finding')}` : item.stride];
-  if (POINTS[ref.type]) return ['', '', item.name, `${item.file.split('/').at(-1)}:${item.line}`];
+  if (ref.type === 'threat') {
+    const kind = SHORT_STRIDE[item.stride] ?? item.stride;
+    return [SHORT[item.severity], item.severity, item.title, all.finding.length ? `${kind} · ${count(all.finding.length, 'finding')}` : kind];
+  }
+  if (POINTS[ref.type]) return ['', '', item.name, `${item.kind === 'endpoint' ? 'endpoint · ' : ''}${item.file.split('/').at(-1)}:${item.line}${item.checked === false ? ' · unconfirmed' : ''}`];
   if (ref.type === 'actor') return ['', '', item.name, count(all.threat.length, 'threat')];
   if (ref.type === 'dfd') return [item.kind === 'all' ? '◈' : mark(item.kind), 'teal', item.name, `${count(flowsFor(data, item).length, 'flow')} · ${count(all.threat.length, 'threat')}`];
   if (ref.type === 'asset') return ['', '', item.name, `${item.sensitivity} · ${count(all.threat.length, 'threat')}`];
@@ -319,8 +355,51 @@ function rowOf(data, ref) {
   return [status, color, patchOf(item).title, `closes 1 · ${SHORT[item.severity]}${item.confirmed ? ' · confirmed' : item.reopened ? ' · came back' : ''}`];
 }
 
+// A threat statement, broken where its grammar turns, with the turning words picked out. The words are
+// unchanged; a statement not in the grammar, such as one you typed, is shown as it is.
+export function statementLines(text, w, out = []) {
+  const parts = /^(.*) (can .*?), (which leads to .*?), ((?:resulting in|negatively impacting) .*)$/s.exec(String(text ?? ''));
+  if (!parts) {
+    out.push(...wrap(text, w).map((t) => [[t, '']]));
+    return out;
+  }
+  const [, who, action, impact, goal] = parts;
+  for (const [turn, part] of [['', who], ['can', `${action.slice(4)},`], ['which leads to', `${impact.slice(15)},`], [/^\S+ (in|impacting)/.exec(goal)[0], goal.replace(/^\S+ (in|impacting) /, '')]]) {
+    wrap(turn ? `${turn} ${part}` : part, w - 2).forEach((t, n) => out.push(turn && !n && t.startsWith(turn)
+      ? [[turn, 'tealBold'], [t.slice(turn.length), '']]
+      : [[turn && n ? '  ' : '', ''], [t, turn ? '' : 'bold']]));
+  }
+  return out;
+}
+
+const cut = (s, n) => (width(s) <= n ? s : `${[...s].slice(0, n - 1).join('')}…`);
+
+// The first line of a long title shares its line with the number and severity; the rest goes under it.
+function splitTitle(title, room, under) {
+  if (width(title) <= room) return [title, ''];
+  const words = title.split(' ');
+  let n = words.length;
+  while (n > 1 && width(words.slice(0, n).join(' ')) > room) n--;
+  return width(words.slice(0, n).join(' ')) <= room ? [words.slice(0, n).join(' '), cut(words.slice(n).join(' '), under)] : [cut(title, room), ''];
+}
+
+// inView for items of different heights: scrolls only when the choice would leave the screen, so a
+// clicked line stays under the pointer. `gap` is the blank line the last item can do without.
+export function topFor(top, choice, total, rows, heightOf, gap) {
+  const fits = (from, to) => {
+    let used = -gap;
+    for (let i = from; i <= to; i++) if ((used += heightOf(i)) > rows) return false;
+    return true;
+  };
+  let next = Math.max(0, Math.min(top ?? 0, choice, total - 1));
+  next = Math.max(next, choice - rows);
+  while (next < choice && !fits(next, choice)) next++;
+  while (next > 0 && fits(next - 1, total - 1)) next--;
+  return next;
+}
+
 // Returns the lines, and where the chosen finding starts.
-function detail(data, ref, w) {
+function detail(data, ref, w, view) {
   const item = find(data, ref);
   const out = [];
   const para = (text, style = '', indent = '') => out.push(...wrap(text, w - indent.length).map((t) => [[indent, ''], [t, style]]));
@@ -329,10 +408,14 @@ function detail(data, ref, w) {
   const badge = (severity, text) => out.push([[` ${SHORT[severity]} `, `${severity}Bar`], [` ${text}`, 'purple']]);
 
   if (ref.type === 'threat') {
-    // The threat is its statement; the short title only names it in the list.
-    para(item.description, 'bold');
-    out.push([]);
     badge(item.severity, `${item.stride} · ${item.id}${item.id.startsWith('M-') ? ' · by model' : item.id.startsWith('D-') ? ' · from data flow' : ''}`);
+    // The threat is its statement; the short title only names it in the list.
+    out.push([]);
+    statementLines(item.description, w, out);
+    if (item.why) {
+      head('WHY THIS THREAT');
+      para(item.why);
+    }
     if (item.flow) {
       head('DATA FLOW');
       para(item.flow, 'blue');
@@ -349,11 +432,16 @@ function detail(data, ref, w) {
     para(found.length ? `${found.length} finding${found.length === 1 ? '' : 's'} in this threat's files, ${open} open. Press o to see ${found.length === 1 ? 'it' : 'them'} in SECURE CODE REVIEW.` : 'No code findings in the files this threat names.', found.length ? '' : 'dim');
     // The ratings close the section.
     out.push([], [['LIKELIHOOD ', 'dim'], [meter(item.likelihood), 'amber'], ['   IMPACT ', 'dim'], [meter(item.impact), 'critical']]);
+    if (item.rating) para(item.rating, 'dim');
   } else if (POINTS[ref.type]) {
     para(item.name, 'bold');
     para(`${item.file}:${item.line}`, 'blue');
     out.push([], [[clean(item.code), 'amber']]);
     field(ref.type === 'entry' ? 'DATA COMING IN' : 'DATA GOING OUT', item.data);
+    if (item.route) field('ROUTE', item.route);
+    if (ref.type === 'entry' && item.auth) field('AUTH CHECK', item.auth);
+    if (item.checked !== undefined) field('CHECKED', item.checked ? 'The AI read the code and agrees (it may be wrong).' : 'Unconfirmed: check this one yourself.');
+    if (item.reason) field('WHY', item.reason);
     const near = related(data, ref).threat.length;
     head('THREATS IN THIS FILE');
     para(near ? `${near}, listed on the right.` : 'None recorded.', 'dim');
@@ -361,19 +449,37 @@ function detail(data, ref, w) {
     // Clicking a box in the picture chooses it in the list.
     const ids = items(data, TYPES.indexOf('dfd'));
     const target = (element) => ({ item: ids.indexOf(element.id) });
-    out.push(...(item.kind === 'all' ? wholeDiagram(data.dfd, w, target) : aroundElement(data.dfd, item, w, target)));
+    if (item.kind === 'all') out.push(...wholeDiagram(data.dfd, w, target, view));
+    else {
+      if (view.wide) out.push([[' ‹ whole diagram ', 'bar', { item: 0 }], ['  ', ''], [' z  close ', 'bar', { wide: true }]], []);
+      out.push(...aroundElement(data.dfd, item, w, target));
+    }
     if (item.files.length) field('FILES', item.files.join(', '));
+  } else if (ref.type === 'component') {
+    para(item.name, 'bold');
+    out.push([[` ${item.state.toUpperCase()} `, item.state === 'stateful' ? 'highBar' : 'bar'], [`  ${item.category}`, 'purple']]);
+    para(item.id, 'dim');
+    if (item.description) field('DESCRIPTION', item.description);
+    if (item.technology) field('TECHNOLOGY', item.technology);
+    if (item.data) field(item.state === 'stateful' ? 'WHAT IT KEEPS' : 'DATA IT HANDLES', item.data);
+    if (item.exposure) field('WHO CAN REACH IT', item.exposure);
+    if (item.interfaces.length) field('INTERFACES', item.interfaces.join(', '));
+    if (item.connects.length) field('TALKS TO', item.connects.join(', '));
+    if (item.files.length) field('FILES', item.files.join(', '));
+    if (item.why) field('HOW WE KNOW', item.why);
   } else if (ref.type === 'actor') {
     para(item.name, 'bold');
     para(item.id, 'dim');
     field('GOAL', item.goal);
     field('ACCESS', item.access);
     field('SKILL', item.skill);
+    if (item.why) field('WHY THIS ACTOR', item.why);
   } else if (ref.type === 'asset') {
     para(item.name, 'bold');
     para(item.id, 'dim');
     field('SENSITIVITY', item.sensitivity);
     field('WHERE IT LIVES', item.location);
+    if (item.why) field('WHY IT IS AN ASSET', item.why);
   } else {
     const patch = patchOf(item);
     para(patch.title, 'bold');
@@ -410,11 +516,11 @@ function formLines(form, data, w) {
 
 // The section bar, the attack path, and the three columns.
 export function modelColumns(data, m, widths, height, fullWidth, tick, compact = false) {
-  const ids = items(data, m.section);
+  const ids = items(data, m.section, m.kind);
   const ref = selected(data, m);
 
   const counts = SECTIONS.map((_, i) => items(data, i).length);
-  const names = [SECTIONS, ['THREATS', 'ENTRY', 'EXIT', 'ACTORS', 'ASSETS', 'DFD', 'FIXES'], ['THR', 'IN', 'OUT', 'ACT', 'AST', 'DFD', 'FIX']];
+  const names = [SECTIONS, ['DFD', 'COMPS', 'THREATS', 'ENTRY', 'EXIT', 'ACTORS', 'ASSETS', 'FIXES'], ['DFD', 'CMP', 'THR', 'IN', 'OUT', 'ACT', 'AST', 'FIX']];
   // The whole-diagram line is not an element.
   counts[TYPES.indexOf('dfd')] = Math.max(0, counts[TYPES.indexOf('dfd')] - 1);
   // One tab per section: its name and how many it holds. The chosen one is marked and underlined.
@@ -448,31 +554,62 @@ export function modelColumns(data, m, widths, height, fullWidth, tick, compact =
     })];
   }
 
-  const perItem = compact ? 2 : 3;
   const choice = Math.max(0, Math.min(m.pos[m.section], ids.length - 1));
+  // Everything is numbered as listed, but for the line that stands for the whole diagram. Only threats may
+  // take two lines for their title.
+  const skip = m.section === TYPES.indexOf('dfd') ? 1 : 0;
+  const long = m.section === THREAT_SECTION && !compact;
+  const digits = String(Math.max(1, ids.length - skip)).length;
+  const indent = digits + 2;
+  const roomFor = (tag) => widths[0] - 4 - indent - (tag ? width(tag) + 1 : 0);
+  const titleOf = (id) => {
+    const item = find(data, { type: TYPES[m.section], id });
+    return splitTitle(item.title, roomFor(SHORT[item.severity]), widths[0] - 3 - indent);
+  };
+  const perItem = compact ? 2 : 3;
+  const heightOf = (i) => perItem + (long && titleOf(ids[i])[1] ? 1 : 0);
+  // The sub-tabs, wrapped if the column is narrow. They take lines from the list.
+  const subtabs = [];
+  if (m.section === COMPONENT_SECTION) {
+    let line = [[' ', '']];
+    let used = 1;
+    KINDS.forEach((name, i) => {
+      const count = items(data, COMPONENT_SECTION, i).length;
+      const text = `${name[0].toUpperCase()}${name.slice(1)} ${count}`;
+      if (used + width(text) + 3 > widths[0] && used > 1) { subtabs.push(line); line = [[' ', '']]; used = 1; }
+      line.push([` ${text} `, i === m.kind ? 'bar' : 'dim', { kind: i }], [' ', '']);
+      used += width(text) + 3;
+    });
+    subtabs.push(line, []);
+  }
+  const room0 = Math.max(1, height - subtabs.length);
   m.tops ??= {};
-  const top = (m.tops[m.section] = inView(m.tops[m.section], choice, choice + 1, Math.max(1, Math.floor((height + perItem - 2) / perItem)), ids.length)); // the last one needs no gap under it
+  const top = (m.tops[m.section] = topFor(m.tops[m.section], choice, ids.length, room0, heightOf, compact ? 0 : 1));
   // Only the items that fit: working out a row searches the threats and findings.
-  const left = ids.slice(top, top + Math.ceil(height / perItem) + 1).flatMap((id, n) => {
+  const left = ids.slice(top, top + Math.ceil(height / (long ? 3 : perItem)) + 1).flatMap((id, n) => {
     const i = top + n;
     const on = i === Math.min(m.pos[m.section], ids.length - 1);
     const [tag, color, title, sub] = rowOf(data, { type: TYPES[m.section], id });
     const target = { item: i };
     const mark = [on ? '▌' : ' ', 'teal', target];
-    // Threats are numbered as listed, worst first.
-    const number = m.section === THREAT_SECTION ? `${String(i + 1).padStart(String(ids.length).length)}. ` : '';
-    const room = widths[0] - 4 - number.length - (tag ? width(tag) + 1 : 0);
+    const number = i < skip ? ' '.repeat(indent) : `${String(i + 1 - skip).padStart(digits)}. `;
+    const room = roomFor(tag);
     // Paths keep their end; other names keep their start.
-    const name = width(title) <= room ? title : `${[...title].slice(0, room - 1).join('')}…`;
-    return [[mark, [number, on ? 'bold' : 'dim', target], [tag ? `${tag} ` : '', color, target], [name, on ? 'bold' : '', target]], [mark, [`${' '.repeat(number.length || 2)}${sub}`, 'dim', target]], ...(compact ? [] : [[]])];
+    const [name, rest] = long ? titleOf(id) : [cut(title, room), ''];
+    const under = ' '.repeat(indent);
+    const look = on ? 'bold' : '';
+    return [[mark, [number, on ? 'bold' : 'dim', target], [tag ? `${tag} ` : '', color, target], [name, look, target]], ...(rest ? [[mark, [`${under}${rest}`, look, target]]] : []), [mark, [`${under}${sub}`, 'dim', target]], ...(compact ? [] : [[]])];
   });
   if (!ids.length) left.push([['Nothing here yet.', 'dim']]);
+  left.unshift(...subtabs);
 
   const w = widths[1] - 2;
   const status = [];
   if (m.busy) status.push([[`${SPIN[tick % SPIN.length]} reviewing… Esc stops`, 'amber']], []);
   if (m.note) status.push(...wrap(m.note, w).map((t) => [[t, 'green']]), []);
-  const view = !m.form && ref ? detail(data, ref, w) : null;
+  const shape = { zoom: m.zoom, pan: m.pan, wide: isWide(m) };
+  const view = !m.form && ref ? detail(data, ref, w, shape) : null;
+  m.pan = shape.pan ?? m.pan;
   const body = m.form ? formLines(m.form, data, w) : view ?? [[['Nothing here. Press r to scan, or n to add one.', 'dim']]];
   const max = Math.max(0, body.length + status.length - height);
   const base = m.form ? Math.max(0, m.form.at + 6 - height) : 0;
@@ -484,7 +621,7 @@ export function modelColumns(data, m, widths, height, fullWidth, tick, compact =
   const right = [];
   let chosen = 0;
   list.forEach((link, i) => {
-    if (link.heading !== list[i - 1]?.heading) right.push([[link.heading, 'brand']]);
+    if (link.heading !== list[i - 1]?.heading) right.push(...(i ? [[]] : []), [[link.heading, 'brand']]);
     const on = m.column === 2 && i === m.link;
     if (i === m.link) chosen = right.length;
     const [text, style] = label(data, link);
@@ -497,9 +634,7 @@ export function modelColumns(data, m, widths, height, fullWidth, tick, compact =
     right.push([], [['PROGRESS', 'brand']], [[`${done.length} of ${all.length} done`, 'green']], [[`${done.filter((f) => f.confirmed).length} confirmed`, 'dim']]);
   }
 
-  // The line that stands for the whole diagram is not counted.
-  const skip = m.section === TYPES.indexOf('dfd') ? 1 : 0;
   const position = ids.length > skip ? Math.min(m.pos[m.section], ids.length - 1) + 1 - skip : 0;
-  const heads = [`${SECTIONS[m.section]}${position ? `  ${position} of ${ids.length - skip}` : ''}`, m.form ? 'EDIT' : ref?.type === 'dfd' ? 'DIAGRAM' : `DETAIL${ref && ['threat', 'actor', 'asset'].includes(ref.type) ? `  ${ref.id}` : ''}`, 'LINKED'];
+  const heads = [`${SECTIONS[m.section]}${position ? `  ${position} of ${ids.length - skip}` : ''}`, m.form ? 'EDIT' : ref?.type === 'dfd' ? 'DIAGRAM' : `DETAIL${ref && ['component', 'threat', 'actor', 'asset'].includes(ref.type) ? `  ${ref.id}` : ''}`, 'LINKED'];
   return { bar, under, path: fit(path, fullWidth), titles: heads, blocks: [left, middle, right.slice(Math.max(0, chosen - height + 2))] };
 }
