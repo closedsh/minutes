@@ -21,6 +21,18 @@ ollama pull qwen2.5-coder:7b
 
 [Read the script](install.sh) before you run it. It installs the package with `npm`. It does not use `sudo`.
 
+## Use the hosted model
+
+Instead of the local model, you can use a hosted DeepSeek model from closed. Your code and questions are then sent to it.
+
+```sh
+minutes login
+```
+
+This opens your browser on app.closed.sh. Sign in with Google and press Approve. minutes then makes a new API key and saves the address, the model and the key in SETTINGS. Nothing to copy or paste. New accounts start with no credit; an admin adds some.
+
+How it works: minutes listens on a random port on your own computer (127.0.0.1 only) and sends the browser a one-time code to that port. It trades the code for the key using a secret that never left this computer, so the key is never in a web address. The key is stored in your home folder, readable only by you. If SETTINGS already use a proxy, `minutes login` asks before it replaces it (`--yes` skips the question). Set `MINUTES_ACCOUNT_URL` to use a different account address (https, or http on this computer).
+
 ## Update
 
 ```sh

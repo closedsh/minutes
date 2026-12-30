@@ -6,6 +6,7 @@ import { parseArgs } from 'node:util';
 const HELP = `Usage: minutes [folder]        open the app on a folder (default: this one); /scan scans it
        minutes scan [folder]   scan and write the reports, without opening the app
        minutes demo            the app on made-up sample data
+       minutes login           sign in with your browser and set up the hosted model (--yes replaces a proxy already set)
        minutes update          get the latest version (--force installs it again)
        minutes --version       show the version
 
@@ -13,11 +14,12 @@ The model is local (qwen2.5-coder 7B through Ollama) unless SETTINGS has a proxy
 Results are saved in <folder>/.harness/`;
 
 async function main() {
-  const { values, positionals } = parseArgs({ allowPositionals: true, options: { name: { type: 'string' }, force: { type: 'boolean' }, version: { type: 'boolean', short: 'v' }, help: { type: 'boolean', short: 'h' } } });
+  const { values, positionals } = parseArgs({ allowPositionals: true, options: { name: { type: 'string' }, force: { type: 'boolean' }, yes: { type: 'boolean', short: 'y' }, version: { type: 'boolean', short: 'v' }, help: { type: 'boolean', short: 'h' } } });
   if (values.help) return console.log(HELP);
   const [first = '.', second] = positionals;
-  // A folder with one of these names is opened as ./update.
+  // A folder with one of these names is opened as ./update or ./login.
   if (values.version) return console.log(JSON.parse((await import('node:fs')).readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version);
+  if (first === 'login') return (await import('../src/project/login.js')).loginCommand({ yes: values.yes });
   if (first === 'update') return (await import('../src/project/update.js')).update({ force: values.force });
   const { runTui } = await import('../src/ui/tui.js');
 
