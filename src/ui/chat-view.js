@@ -1,14 +1,15 @@
 // The Chat tab: what you type, what happened, and how it looks.
 import { fit, wrap, clean, width } from './text.js';
 import { markdown } from './markdown.js';
+import { CLASSES, classOf } from '../scan/classes.js';
 
 export const newChat = () => ({ input: '', log: [], busy: false, scroll: 0, tokens: 0, pasting: false });
 
-const HELP = 'Ask about the code. Type @ to tag a finding. /finding <question> attaches the finding selected on Review. /scan scans the folder again. /clear starts over. /forget drops the scan memory. /mcp lists, adds and removes MCP servers. /skills does the same for skills, and /skill <name> <request> uses one. /rename <name> names the session. Esc stops a reply or goes back.';
+const HELP = 'Ask about the code. Type @ to tag a finding. /finding <question> attaches the finding selected on Review. /scan scans the folder again. /code @ssrf [folder] hunts for one kind of bug; type /code and @ to pick. /clear starts over. /forget drops the scan memory. /mcp lists, adds and removes MCP servers. /skills does the same for skills, and /skill <name> <request> uses one. /rename <name> names the session. Esc stops a reply or goes back.';
 
 // What can follow "/". `more` marks one that needs something typed after it.
 const COMMANDS = [
-  ['/scan', 'scan the folder again'], ['/finding', 'ask about the finding selected on Review'], ['/mcp', 'list, add and remove MCP servers'], ['/skills', 'list, add and remove skills'],
+  ['/scan', 'scan the folder again'], ['/code', 'hunt for one kind of bug: @ssrf, @idor …', true], ['/finding', 'ask about the finding selected on Review'], ['/mcp', 'list, add and remove MCP servers'], ['/skills', 'list, add and remove skills'],
   ['/skill', 'use one of your skills', true], ['/clear', 'start a new chat'], ['/forget', 'drop the scan memory'], ['/rename', 'name the session', true], ['/help', 'what you can do here'],
 ];
 const ACTIONS = {
@@ -24,6 +25,16 @@ export function suggestions(chat) {
   const { input } = chat;
   if (chat.busy || chat.ask) return [];
   const mention = input.match(MENTION);
+  // After /code, "@" names a kind of bug rather than a finding.
+  if (/^\/code\s/.test(input)) {
+    const typed = mention ? mention[1].toLowerCase() : /^\/code\s+$/.test(input) ? '' : null;
+    if (typed === null) return [];
+    const start = mention ? input.slice(0, input.length - mention[1].length - 1) : input;
+    const count = (c) => chat.classes?.[c.id];
+    return CLASSES.filter((c) => !input.includes(`@${c.id} `) && (c.id.startsWith(typed) || c.name.toLowerCase().includes(typed)))
+      .sort((a, b) => Boolean(count(b)) - Boolean(count(a))) // those that can apply here come first
+      .map((c) => ({ id: c.id, label: `@${c.id}`, help: `${c.name}${chat.classes ? `  ·  ${count(c) ? `${count(c)} place${count(c) === 1 ? '' : 's'}` : 'none found'}` : ''}`, text: `${start}@${c.id}`, hunt: true, typed: c.id === typed }));
+  }
   if (mention) {
     const typed = mention[1].toLowerCase();
     // "@F2" means that number; other words are looked for in the severity, title and place.
@@ -40,7 +51,7 @@ export function suggestions(chat) {
 }
 const picked = (chat, found) => Math.min(chat.pick ?? 0, found.length - 1);
 
-const SHOWN = 9; // every command, without scrolling
+const SHOWN = 10; // every command, without scrolling
 function suggestionLines(chat, w) {
   const found = suggestions(chat);
   if (!found.length) return [];
@@ -48,7 +59,12 @@ function suggestionLines(chat, w) {
   const top = Math.max(0, Math.min(at - SHOWN + 1, found.length - SHOWN));
   const pad = Math.max(...found.map((s) => width(s.label))) + 2;
   return [...found.slice(top, top + SHOWN).map((s, i) => fit([[top + i === at ? ' ▸ ' : '   ', 'teal', { suggest: top + i }], [clean(s.label).padEnd(pad), top + i === at ? 'tealBold' : 'teal', { suggest: top + i }], [clean(s.help ?? ''), 'dim', { suggest: top + i }]], w)),
-    [[found[0].mention ? `   ${found.length} finding${found.length === 1 ? '' : 's'}  ·  ↑↓ choose · Enter or click to tag · Esc close` : '   ↑↓ choose · Tab complete · Enter run · Esc clear', 'dim']]];
+    [[found[0].hunt ? `   ${found.length} kinds of bug  ·  ↑↓ choose · Enter or click to add · Esc close` : found[0].mention ? `   ${found.length} finding${found.length === 1 ? '' : 's'}  ·  ↑↓ choose · Enter or click to tag · Esc close` : '   ↑↓ choose · Tab complete · Enter run · Esc clear', 'dim']]];
+}
+
+// The line under a finished reply, hunt or scan: how it ended, what it used and how long it took.
+export function ending(how, ms, tokens, shared = false) {
+  return `${how} · ${tokens ? `${tokens.toLocaleString('en-US')} tokens${shared ? ' (with the other work running)' : ''}` : 'no tokens used'} · ${took(ms)}`;
 }
 
 export function chatEvent(chat, event) {
@@ -72,7 +88,7 @@ export function chatEvent(chat, event) {
 // Puts a tagged finding in the input, and remembers which one the number meant.
 export function tag(chat, choice) {
   chat.input = `${choice.text} `;
-  chat.tags = { ...chat.tags, [choice.id]: choice.facts };
+  if (!choice.hunt) chat.tags = { ...chat.tags, [choice.id]: choice.facts };
   chat.pick = 0;
 }
 
@@ -98,13 +114,14 @@ export function chatKey(chat, ch, key, finding) {
       return null;
     }
     if (key.name === 'escape') {
-      chat.input = found[at].mention ? chat.input.replace(/@[^\s@]*$/, '') : '';
+      chat.input = found[at].mention || (found[at].hunt && MENTION.test(chat.input)) ? chat.input.replace(/@[^\s@]*$/, '') : '';
       return null;
     }
     const enter = key.name === 'return' || key.name === 'enter';
     if (key.name === 'tab' || enter) {
       const choice = found[at];
-      if (choice.mention) {
+      if (choice.hunt && enter && choice.typed) return submit(chat, finding); // typed in full: run it
+      if (choice.mention || choice.hunt) {
         tag(chat, choice);
         return null;
       }
@@ -168,6 +185,17 @@ function submit(chat, finding) {
     chat.log.push({ kind: 'note', text: 'Use /rename <name>.' });
     return null;
   }
+  if (command === '/code') {
+    const words = rest.filter(Boolean);
+    const named = words.filter((w) => w.startsWith('@')).map((w) => w.slice(1).toLowerCase());
+    const unknown = named.filter((id) => !classOf(id));
+    if (!named.length || unknown.length) {
+      chat.log.push({ kind: 'note', text: `${unknown.length ? `No class called ${unknown.join(', ')}. ` : ''}Use /code @name [folder]. Names: ${CLASSES.map((c) => c.id).join(', ')}.` });
+      return null;
+    }
+    chat.log.push({ kind: 'user', text });
+    return { hunt: { ids: [...new Set(named)], path: words.find((w) => !w.startsWith('@')) ?? '' } };
+  }
   let send = text;
   if (command === '/finding') {
     if (!finding) {
@@ -214,6 +242,7 @@ function entryLines({ kind, text }, w) {
   if (kind === 'assistant') return answer(text, w);
   if (kind === 'tool') return [[['● ', 'green'], [text, 'tealBold']]];
   if (kind === 'result') return [[['  ⎿ ', 'dim'], [text, 'dim']]];
+  if (kind === 'done') return [...wrap(text, w - 2).map((t) => [['✓ ', 'green'], [t, 'dim']]), []];
   return wrap(text, w - 2).map((t) => [[kind === 'error' ? '✗ ' : 'ℹ ', kind === 'error' ? 'critical' : 'blue'], [t, kind === 'error' ? 'critical' : 'dim']]);
 }
 
@@ -223,7 +252,7 @@ const SPIN = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏';
 export const LANES = { design: 'DESIGN', components: 'COMPONENTS', threats: 'THREAT MODEL', review: 'CODE REVIEW', codeql: 'CODEQL' };
 const PER_LANE = 3; // agent lines shown under each lane
 
-const took = (ms) => { const s = Math.max(0, Math.round(ms / 1000)); return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s`; };
+export const took = (ms) => { const s = Math.max(0, Math.round(ms / 1000)); return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s`; };
 
 // A lane that is running with no agents listed is working alone, unless it is waiting for another.
 export const agentsIn = (lane) => (lane.state !== 'running' || lane.idle ? 0 : Object.keys(lane.agents).length || 1);
@@ -233,11 +262,12 @@ const counted = (n) => `${n} agent${n === 1 ? '' : 's'}`;
 // how many lines there are for it.
 export function progressLines(p, w, tick, room = 40) {
   const spin = SPIN[tick % SPIN.length];
-  const lanes = Object.entries(LANES).filter(([id]) => p.lanes?.[id]);
+  // A hunt names its own lanes and totals.
+  const lanes = Object.entries(p.titles ?? LANES).filter(([id]) => p.lanes?.[id]);
   const working = lanes.reduce((n, [id]) => n + agentsIn(p.lanes[id]), 0);
   const found = p.found ?? {};
-  const head = [[` ${spin} `, 'amber'], ['SCANNING ', 'brand'], [` ${took(Date.now() - p.started)}`, 'bold'], [`  ·  ${counted(working)} working  ·  ${p.prompts} prompts`, 'dim']];
-  const tally = [['   found so far  ', 'dim'], [`${found.threats ?? 0} threats`, 'tealBold'], [`  ${found.review ?? 0} review findings`, 'high'], [`  ${found.codeql ?? 0} CodeQL alerts`, 'purple']];
+  const head = [[` ${spin} `, 'amber'], [`${p.label ?? 'SCANNING'} `, 'brand'], [` ${took(Date.now() - p.started)}`, 'bold'], [`  ·  ${counted(working)} working  ·  ${p.prompts} prompts`, 'dim']];
+  const tally = p.tally ?? [['   found so far  ', 'dim'], [`${found.threats ?? 0} threats`, 'tealBold'], [`  ${found.review ?? 0} review findings`, 'high'], [`  ${found.codeql ?? 0} CodeQL alerts`, 'purple']];
   const size = Math.max(8, Math.min(18, Math.floor((w - 50) / 2)));
   // Agent lines are the first to go when the screen is short.
   const each = Math.max(0, Math.min(PER_LANE, Math.floor((room - 3 - lanes.length) / Math.max(1, lanes.length - 1))));
@@ -258,7 +288,7 @@ export function progressLines(p, w, tick, room = 40) {
   return [head, ...rows, tally, [['   Esc stops', 'dim']]].slice(0, Math.max(1, room));
 }
 
-export function chatLines(chat, w, h, { model, tick = 0, local, progress }) {
+export function chatLines(chat, w, h, { model, tick = 0, local, progress, hunting }) {
   const inner = Math.max(8, w - 2);
   // Show the end of a long input, where the cursor is.
   let shown = chat.input;
@@ -266,6 +296,7 @@ export function chatLines(chat, w, h, { model, tick = 0, local, progress }) {
   const style = chat.busy && !chat.ask ? 'dim' : 'brand';
   const box = [
     ...(progress ? progressLines(progress, w, tick, Math.max(6, h - 8)) : []),
+    ...(hunting ? progressLines(hunting, w, tick, Math.max(6, h - (progress ? 20 : 8))) : []),
     ...suggestionLines(chat, inner),
     chat.busy ? (chat.ask ? [[' ? answer yes, no or always ', 'amber'], ['Esc stops', 'dim']] : [[` ${SPIN[tick % SPIN.length]} working… `, 'amber'], ['Esc stops', 'dim']]) : [],
     [[`╭${'─'.repeat(inner - 2)}╮`, style]],
@@ -280,7 +311,7 @@ export function chatLines(chat, w, h, { model, tick = 0, local, progress }) {
   const visible = lines.slice(Math.max(0, end - room), end);
   while (visible.length < room) visible.push([]);
   // Until the first question or scan, the space above the notes holds the logo.
-  const landing = !progress && !chat.log.some((entry) => entry.kind !== 'note');
+  const landing = !progress && !hunting && !chat.log.some((entry) => entry.kind !== 'note');
   const free = room - lines.length;
   const logo = landing && inner >= 30 ? logoLines(inner, free) : null;
   if (logo) {

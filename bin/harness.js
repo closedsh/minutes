@@ -52,27 +52,27 @@ async function main() {
     if (tooBroad) throw new Error('that is your whole home folder or disk; name a project folder');
     const { writeReports } = await import('../src/ui/artifacts.js');
     const { runPipeline } = await import('../src/scan/pipeline.js');
-    const { ask, idOf, agentsOf } = await import('../src/model/model.js');
+    const { ask, idOf, agentsOf, investigator } = await import('../src/model/model.js');
     const { loadSettings } = await import('../src/project/settings.js');
     const prefs = loadSettings();
     if (prefs.apiUrl) console.error(clean(`Sending code to the proxy at ${prefs.apiUrl}.`));
     const { buildKnowledge } = await import('../src/analysis/knowledge.js');
-    const { analyzeCodeql, runQuery } = await import('../src/analysis/codeql.js');
+    const { analyzeCodeql, runQuery, probeQuery } = await import('../src/analysis/codeql.js');
     const { findPoints } = await import('../src/analysis/endpoints.js');
     const { openMemory } = await import('../src/scan/memory.js');
     let latest = { ...data, files: repo.list() };
     const save = () => { persistModel(latest); persist(latest); persistCode(latest); };
-    const stats = await runPipeline({ ask: (prompt, schema) => ask(prompt, schema, undefined, undefined, prefs), model: idOf(prefs), agents: agentsOf(prefs), knowledge: buildKnowledge, memory: openMemory(repo.root), codeql: prefs.codeql ? (files, readLines, options) => analyzeCodeql(repo.root, files, readLines, options) : undefined, query: prefs.codeql ? (language, ql, files, readLines, options) => runQuery(repo.root, language, ql, files, readLines, options) : undefined, points: prefs.codeql ? (files, readLines, options) => findPoints(repo.root, files, readLines, options) : undefined, files: repo.list(), readLines: repo.readLines, current: () => latest, apply: (next) => { latest = next; save(); }, onStep: (s) => s.done || s.end || console.error(clean(`  step ${s.stage}/10 ${s.pass} ${s.agent ? `[agent ${s.agent}] ${s.file} ` : ''}· ${s.doing}`)), onEvent: (e) => e.type === 'step' && console.error(clean(e.text)) });
+    const stats = await runPipeline({ ask: (prompt, schema) => ask(prompt, schema, undefined, undefined, prefs), deep: Boolean(prefs.apiUrl), investigate: investigator({ repo, prefs }), model: idOf(prefs), agents: agentsOf(prefs), knowledge: buildKnowledge, memory: openMemory(repo.root), codeql: prefs.codeql ? (files, readLines, options) => analyzeCodeql(repo.root, files, readLines, options) : undefined, query: prefs.codeql ? (language, ql, files, readLines, options) => runQuery(repo.root, language, ql, files, readLines, options) : undefined, points: prefs.codeql ? (files, readLines, options) => findPoints(repo.root, files, readLines, options) : undefined, probe: prefs.codeql ? probeQuery : undefined, files: repo.list(), readLines: repo.readLines, current: () => latest, apply: (next) => { latest = next; save(); }, onStep: (s) => s.done || s.end || console.error(clean(`  step ${s.stage}/10 ${s.pass} ${s.agent ? `[agent ${s.agent}] ${s.file} ` : ''}· ${s.doing}`)), onEvent: (e) => e.type === 'step' && console.error(clean(e.text)) });
     writeReports(latest);
     console.log(`${stats.files} file(s). CodeQL alerts ${stats.alerts}, AI review ${stats.review.proposed} raised, ${stats.review.confirmed} confirmed, ${stats.review.rejected} rejected, threats ${stats.threats}. Reports are in .harness/artifacts.`);
     if (!stats.analysed.length) console.log('CodeQL did not run, so the review is the model’s alone.');
     return;
   }
 
-  const { createModelChat, ask, labelOf, idOf, agentsOf, testConnection, listModels } = await import('../src/model/model.js');
+  const { createModelChat, ask, labelOf, idOf, agentsOf, testConnection, listModels, investigator } = await import('../src/model/model.js');
   const { buildKnowledge } = await import('../src/analysis/knowledge.js');
   const { inGit } = await import('../src/project/repo.js');
-  const { buildCodeql, analyzeCodeql, runQuery } = await import('../src/analysis/codeql.js');
+  const { buildCodeql, analyzeCodeql, runQuery, probeQuery } = await import('../src/analysis/codeql.js');
   const { openMemory } = await import('../src/scan/memory.js');
   const { findPoints } = await import('../src/analysis/endpoints.js');
   const memory = openMemory(repo.root);
@@ -84,7 +84,7 @@ async function main() {
     mcp,
     onChange: persist, onCodeChange: persistCode, onModelChange: persistModel, chat, modelName: labelOf, testModel: testConnection, listModels, session: values.name ?? repo.name,
     onData: (next) => { live = next; },
-    scanner: { memory, files: () => repo.list(), readLines: repo.readLines, ask, model: idOf, agents: agentsOf, knowledge: buildKnowledge, git: inGit(repo.root), analyze: (files, readLines, options) => analyzeCodeql(repo.root, files, readLines, options), query: (language, ql, files, readLines, options) => runQuery(repo.root, language, ql, files, readLines, options), points: (files, readLines, options) => findPoints(repo.root, files, readLines, options), codeql: (files, readLines, options) => buildCodeql(repo.root, files, readLines, options), blocked: tooBroad ? 'This is your whole home folder or disk. Start minutes inside a project to scan it.' : '' },
+    scanner: { memory, files: () => repo.list(), readLines: repo.readLines, ask, investigator: (prefs, onCall) => investigator({ repo, prefs, onCall }), model: idOf, agents: agentsOf, knowledge: buildKnowledge, git: inGit(repo.root), analyze: (files, readLines, options) => analyzeCodeql(repo.root, files, readLines, options), query: (language, ql, files, readLines, options) => runQuery(repo.root, language, ql, files, readLines, options), probe: probeQuery, points: (files, readLines, options) => findPoints(repo.root, files, readLines, options), codeql: (files, readLines, options) => buildCodeql(repo.root, files, readLines, options), blocked: tooBroad ? 'This is your whole home folder or disk. Start minutes inside a project to scan it.' : '' },
   }).finally(() => mcp.close());
 }
 

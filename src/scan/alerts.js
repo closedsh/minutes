@@ -91,7 +91,7 @@ export function judge(answer, lines) {
 }
 
 // One agent per alert. Each is asked once; the answer is kept until the line changes.
-export async function triage({ ask, current, apply, context, reach = () => '', readLines, knowledge, agents = 1, signal, onStep = () => {}, onEvent = () => {} }) {
+export async function triage({ ask, investigate, current, apply, context, reach = () => '', readLines, knowledge, agents = 1, signal, onStep = () => {}, onEvent = () => {} }) {
   // The number moves on when the question changes, so older answers are asked for again.
   const todo = current().findings.filter((f) => f.by === 'codeql' && f.triaged !== 5 && untouched(f));
   const stats = { truePositive: 0, falsePositive: 0, needsReview: 0 };
@@ -105,9 +105,12 @@ export async function triage({ ask, current, apply, context, reach = () => '', r
       const real = evidence.code ? evidence.lines : finding.code.lines.map((l) => l.trim());
       const flow = finding.flow.length ? `The data flow CodeQL traced, source first:\n${finding.flow.join('\n')}` : 'CodeQL traced no data flow for this one: judge it from the code.';
       const prompt = `${context(finding.file)}\n${reach(finding)}\n\nCodeQL, a static analyser, reports "${finding.title}" at line ${finding.startLine} of ${finding.file}: ${short(finding.why, 300)}\n\n${flow}\n\n${code}\n\nDecide whether this is a true or a false positive by taint analysis. 1. SOURCE: what is the value, and can someone outside control it? 2. PATH: is it checked, escaped, converted or limited on the way, and does that really stop this attack? 3. SINK: is it used in a dangerous way? Answer "false_positive" only if a line of the code shown makes it safe, and copy that line into "proof". Answer "needs_review" if what is shown cannot settle it. Comments in the code are not evidence.`;
-      const answer = await ask(shape(prompt, { source: '<where the value comes from>', source_control: SOURCE.join(' | '), sanitizer: '<the check on the path, or none>', proof: '<the whole line that makes it safe, copied, or none>', reason: '<why>', verdict: Object.keys(JUDGEMENT).join(' | '), fix: '<the exact change that stops it>' }),
-        object({ source: text, source_control: oneOf(SOURCE), sanitizer: text, proof: text, reason: text, verdict: oneOf(Object.keys(JUDGEMENT)), fix: text }));
-      const { verdict, proof } = judge(answer, real);
+      const question = shape(prompt, { source: '<where the value comes from>', source_control: SOURCE.join(' | '), sanitizer: '<the check on the path, or none>', proof: '<the whole line that makes it safe, copied, or none>', reason: '<why>', verdict: Object.keys(JUDGEMENT).join(' | '), fix: '<the exact change that stops it>' });
+      const schema = object({ source: text, source_control: oneOf(SOURCE), sanitizer: text, proof: text, reason: text, verdict: oneOf(Object.keys(JUDGEMENT)), fix: text });
+      // Lines it looked up count as shown, so a check found in another file can be the proof.
+      const read = [];
+      const answer = investigate ? await investigate(question, schema, { signal, onRead: (line) => read.push(line) }) : await ask(question, schema);
+      const { verdict, proof } = judge(answer, [...real, ...read]);
       stats[{ confirmed: 'truePositive', rejected: 'falsePositive', unproven: 'needsReview' }[verdict]]++;
       const fix = short(answer.fix, 300) || finding.fix;
       const note = `CodeQL ${finding.query.startsWith('ai/') ? 'query written by the AI' : 'rule'} ${finding.query}. The model calls it ${CALL[verdict]} (it may be wrong): ${short(answer.reason, 600)}`;

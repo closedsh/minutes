@@ -1,0 +1,195 @@
+{
+ "bugs": [
+  {
+   "id": "sqli-search",
+   "file": "store.py",
+   "at": "LIKE '%\" + term",
+   "also": [
+    [
+     "app.py",
+     "store.find_products(request.args"
+    ]
+   ]
+  },
+  {
+   "id": "idor-invoice",
+   "file": "store.py",
+   "at": "FROM invoices WHERE id = ?",
+   "also": [
+    [
+     "app.py",
+     "def invoice(invoice_id)"
+    ],
+    [
+     "app.py",
+     "return store.invoice(invoice_id)"
+    ]
+   ]
+  },
+  {
+   "id": "traversal-download",
+   "file": "files.py",
+   "at": "os.path.join(settings.UPLOADS, \"attachments\", name)",
+   "also": [
+    [
+     "app.py",
+     "send_file(files.attachment"
+    ]
+   ]
+  },
+  {
+   "id": "ssrf-preview",
+   "file": "net.py",
+   "at": "requests.get(url, timeout=5)",
+   "also": [
+    [
+     "app.py",
+     "net.preview(request.args"
+    ]
+   ]
+  },
+  {
+   "id": "command-ping",
+   "file": "tools.py",
+   "at": "os.system(\"ping",
+   "also": [
+    [
+     "app.py",
+     "tools.ping(request.args"
+    ]
+   ]
+  },
+  {
+   "id": "weak-hash",
+   "file": "accounts.py",
+   "at": "hashlib.md5",
+   "also": [
+    [
+     "app.py",
+     "accounts.login(request.form"
+    ]
+   ]
+  },
+  {
+   "id": "password-logged",
+   "file": "accounts.py",
+   "at": "login attempt for"
+  },
+  {
+   "id": "pickle",
+   "file": "accounts.py",
+   "at": "pickle.loads",
+   "also": [
+    [
+     "app.py",
+     "accounts.restore("
+    ]
+   ]
+  },
+  {
+   "id": "sqli-profile-key",
+   "file": "accounts.py",
+   "at": "database.run(\"UPDATE users SET \" + key + \" = ? WHERE id = ?\", (value",
+   "also": [
+    [
+     "app.py",
+     "accounts.update_profile("
+    ]
+   ]
+  },
+  {
+   "id": "sqli-region",
+   "file": "reports.py",
+   "at": "WHERE region = '",
+   "also": [
+    [
+     "reports.py",
+     "region = args.get"
+    ]
+   ]
+  },
+  {
+   "id": "xss-title",
+   "file": "reports.py",
+   "at": "heading = \"<h1>\"",
+   "also": [
+    [
+     "reports.py",
+     "title = args.get"
+    ]
+   ]
+  },
+  {
+   "id": "secret-key",
+   "file": "settings.py",
+   "at": "SECRET_KEY ="
+  }
+ ],
+ "safe": [
+  {
+   "id": "allowed-table",
+   "file": "store.py",
+   "at": "FROM \" + table",
+   "also": [
+    [
+     "app.py",
+     "store.by_category(request.args"
+    ],
+    [
+     "checks.py",
+     "return CATEGORIES.get"
+    ]
+   ]
+  },
+  {
+   "id": "owned-order",
+   "file": "store.py",
+   "at": "AND owner = ?"
+  },
+  {
+   "id": "contained-avatar",
+   "file": "files.py",
+   "at": "checks.inside_uploads(\"avatars\""
+  },
+  {
+   "id": "listed-partner",
+   "file": "net.py",
+   "at": "requests.get(address",
+   "also": [
+    [
+     "app.py",
+     "net.partner_status(request.args"
+    ],
+    [
+     "checks.py",
+     "return PARTNERS[partner]"
+    ]
+   ]
+  },
+  {
+   "id": "checked-lookup",
+   "file": "tools.py",
+   "at": "subprocess.run([\"nslookup\"",
+   "also": [
+    [
+     "checks.py",
+     "if not value or value.startswith"
+    ],
+    [
+     "app.py",
+     "tools.lookup(request.args"
+    ]
+   ]
+  },
+  {
+   "id": "listed-field",
+   "file": "accounts.py",
+   "at": "(fields[key], user_id)"
+  },
+  {
+   "id": "listed-order-by",
+   "file": "reports.py",
+   "at": "ORDER BY \" + column"
+  }
+ ]
+}

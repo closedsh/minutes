@@ -7,10 +7,11 @@ import { object, oneOf, text, shape } from './model-review.js';
 export const VERDICTS = ['confirmed', 'unproven', 'rejected'];
 const short = (s, n = 300) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, n);
 const NEAR = 2; // lines apart at which two reports are about the same thing
-const waiting = (f) => f.by === 'model' && !f.verdict && !f.decision;
+const waiting = (f) => (f.by === 'model' || f.by === 'hunt') && !f.verdict && !f.decision;
 
-export async function validate({ ask, current, apply, readLines, context = () => '', reach = () => '', agents = 1, signal, onStep = () => {}, onEvent = () => {} }) {
-  const todo = Object.entries(current().codeResults ?? {}).flatMap(([file, r]) => r.findings.filter(waiting).map((finding) => ({ file, finding })));
+// With `investigate`, the model reads more of the project before it judges.
+export async function validate({ ask, investigate, current, apply, readLines, context = () => '', reach = () => '', agents = 1, signal, onStep = () => {}, onEvent = () => {}, only = () => true }) {
+  const todo = Object.entries(current().codeResults ?? {}).flatMap(([file, r]) => r.findings.filter((f) => waiting(f) && only(file, f)).map((finding) => ({ file, finding })));
   const stats = { confirmed: 0, unproven: 0, rejected: 0 };
   let finished = 0;
   await pool(todo, agents, async ({ file, finding }, i, agent) => {
@@ -22,8 +23,9 @@ export async function validate({ ask, current, apply, readLines, context = () =>
       const from = Math.max(1, finding.startLine - 30);
       const code = lines.slice(from - 1, finding.startLine + 20).map((l, n) => `${from + n}: ${redact(l)}`).join('\n');
       const path = reach({ file, startLine: finding.startLine });
-      const answer = await ask(shape(`${context(file)}\n${path}\n\nCode of ${file}:\n${code}\n\nA reviewer claims line ${finding.startLine} has this bug: "${finding.title}". Their reason: ${short(finding.why)}\n\nTry to disprove it. Look for where the value comes from, and for checks, escaping or limits before it is used. Answer "confirmed" only if outside input reaches the line and nothing stops it, or a secret is exposed. Answer "rejected" if the code shows it cannot happen. Answer "unproven" if what is shown cannot settle it.`, { reason: '<what in the code decides it>', verdict: VERDICTS.join(' | ') }),
-        object({ reason: text, verdict: oneOf(VERDICTS) }));
+      const question = shape(`${context(file)}\n${path}\n\nCode of ${file}:\n${code}\n\nA reviewer claims line ${finding.startLine} has this bug: "${finding.title}". Their reason: ${short(finding.why)}\n\nTry to disprove it. Look for where the value comes from, and for checks, escaping or limits before it is used. Answer "confirmed" only if outside input reaches the line and nothing stops it, a needed sign-in or ownership check is missing, or a secret is exposed. Answer "rejected" if the code shows it cannot happen. Answer "unproven" if what is shown cannot settle it.`, { reason: '<what in the code decides it>', verdict: VERDICTS.join(' | ') });
+      const schema = object({ reason: text, verdict: oneOf(VERDICTS) });
+      const answer = investigate ? await investigate(question, schema, { signal }) : await ask(question, schema);
       const verdict = VERDICTS.includes(answer.verdict) ? answer.verdict : 'unproven';
       stats[verdict]++;
       // Results are read again here, so a decision made while the model was thinking is kept.

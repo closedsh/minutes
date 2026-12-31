@@ -1,4 +1,5 @@
 // Screen logic: state in, lines of text out. No terminal access here.
+import { CLASSES } from '../scan/classes.js';
 import { rangesOf, mark, textOf } from './selection.js';
 import { fit, spread, wrap, paint, width } from './text.js';
 import { highlight } from './highlight.js';
@@ -88,7 +89,7 @@ export function editKey(state, ch, key) {
 const openCode = (state, { file, title }) => ({ ...go(state, CODE), code: openFile(state.data, state.code, file, title), pending: null });
 
 // `last` remembers which review tab you were on, for /finding in Chat.
-const go = (state, tab) => ({ ...state, tab, picker: null, pref: { ...state.pref, form: null, confirm: null, note: null }, last: tab === THREATS || tab === CODE ? tab : state.last });
+const go = (state, tab) => ({ ...state, tab, scroll: 0, picker: null, pref: { ...state.pref, form: null, confirm: null, note: null }, last: tab === THREATS || tab === CODE ? tab : state.last });
 
 export function update(state, key) {
   const delta = key === 'up' || key === 'k' ? -1 : key === 'down' || key === 'j' ? 1 : 0;
@@ -103,7 +104,7 @@ export function update(state, key) {
   // Esc goes home to Chat; from Chat it goes to the threat model.
   // Esc closes the full-screen diagram before it leaves the tab.
   if (key === 'escape' && !(state.tab === THREATS && isWide(state.tm)) && !(state.tab === CODE && state.code.open)) return go(state, state.tab === CHAT ? THREATS : CHAT);
-  if (state.tab === OVERVIEW) {
+  if (state.tab === OVERVIEW || state.tab === HELP) {
     const by = delta || (key === 'pageup' ? -10 : key === 'pagedown' ? 10 : 0);
     return by ? { ...state, scroll: Math.max(0, (state.scroll ?? 0) + by) } : state;
   }
@@ -144,7 +145,7 @@ const KEYS = [['click', 'open a tab, or pick a threat, file or finding'], ['Shif
   ['r', 'review the chosen file (SECURE CODE REVIEW), PgUp PgDn scroll code'], ['a', 'accept the finding'], ['f', 'mark as false positive'], ['u', 'undo your decision'],
   ['GRAPHS', 'v calls, imports or data flow, d depth, e export file, w export all, r rebuild'], ['ARTIFACTS', 't threats, c code, s SARIF, h chat'],
   ['Esc', 'stop a review, or back to Chat'], ['Ctrl+L', 'draw the screen again'], ['q', 'quit'],
-  ['In Settings', '[ ] section, j k pick, Enter or ← → change, or click'], ['', 'MCP servers and skills: n add, x remove, t test a server'], ['In Chat', '@ tags a finding, Enter send, Esc stop or leave, ↑ ↓ scroll, Ctrl+C quit']];
+  ['In Settings', '[ ] section, j k pick, Enter or ← → change, or click'], ['', 'MCP servers and skills: n add, x remove, t test a server'], ['In Chat', '/code @name [folder] hunts one kind of bug (listed below)'], ['', '@ tags a finding, Enter send, Esc stop or leave, ↑ ↓ scroll, Ctrl+C quit']];
 
 const HINTS = [
   [['Enter', 'send'], ['Shift+Tab', 'next tab'], ['/help', 'commands'], ['↑↓', 'scroll'], ['Esc', 'stop or leave'], ['Ctrl+C', 'quit']],
@@ -313,7 +314,11 @@ export function frame(state, cols, rowCount) {
     const { lines, at } = state.pref.section === GENERAL ? settingsLines(state, w - 2) : prefLines(state.pref, state.integrations, w - 2);
     blocks = [lines.slice(Math.max(0, Math.min(at - height + 6, lines.length - height)))];
   } else if (state.tab === HELP) {
-    blocks = [[heading('KEYS', 'brand'), [], ...KEYS.map(([k, d]) => [[`  ${k.padEnd(13)}`, 'tealBold'], [d]])]];
+    const lines = [heading('CODE REVIEW CLASSES', 'brand'), [], [['  In Chat: /code @name [folder]', 'dim']], [],
+      ...CLASSES.map((c) => [[`  @${c.id.padEnd(12)}`, 'tealBold'], [c.name.padEnd(42)], [c.cwe, 'dim']]), [],
+      heading('KEYS', 'brand'), [], ...KEYS.map(([k, d]) => [[`  ${k.padEnd(13)}`, 'tealBold'], [d]])];
+    state.scroll = Math.min(state.scroll ?? 0, Math.max(0, lines.length - height));
+    blocks = [lines.slice(state.scroll)];
   } else if (state.tab === OVERVIEW) {
     const all = overviewColumns(state.data, narrow ? [w, w, w] : three);
     const columns = narrow ? [all.flatMap((b) => [...b, []])] : all;

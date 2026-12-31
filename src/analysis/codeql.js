@@ -231,3 +231,17 @@ export function runQuery(root, language, ql, files, readLines, { signal, find = 
     return readSarif(JSON.parse(fs.readFileSync(sarif, 'utf8')), files, readLines);
   })();
 }
+
+// Runs a query on one program of its own, in a database made for it and thrown away, and returns how many
+// alerts it has. The program is only read by CodeQL, never run.
+export async function probeQuery(language, ql, code, { signal, find = findCodeql } = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'minutes-probe-'));
+  const file = language === 'python' ? 'probe.py' : 'probe.js';
+  const read = () => String(code).split('\n');
+  try {
+    await buildCodeql(dir, [file], read, { signal, find, dir });
+    return (await runQuery(dir, language, ql, [file], read, { signal, find, dir })).length;
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}

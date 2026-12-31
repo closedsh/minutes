@@ -213,6 +213,7 @@ function story(data, c, w) {
     ...path(data, c, w), [],
     ...(c.threat?.why || (c.threat && f) ? [[['WHY IT IS POSSIBLE', 'brand']], ...para(c.threat.why || f.why), []] : []),
     ...(c.threat?.likelihood ? [[['LIKELIHOOD ', 'dim'], [meter(c.threat.likelihood), 'amber'], ['   IMPACT ', 'dim'], [meter(c.threat.impact), 'critical']], ...(c.threat.rating ? para(c.threat.rating, 'dim') : []), []] : []),
+    ...(c.threat?.tree?.length ? [[['ATTACK PATHS', 'brand']], ...c.threat.tree.flatMap((steps, i) => [[[`Way ${i + 1}`, 'teal']], ...steps.flatMap((s, n) => para(`  ${n + 1}. ${s}`))]), []] : []),
     [['FIX', 'brand']], ...para(fix || 'No fix written.', fix ? 'green' : 'dim'),
     ...(f?.remediation?.after ? [[['  - ', 'critical'], [f.remediation.before, 'dim']], [['  + ', 'green'], [f.remediation.after, 'green']]] : []),
     [], [['DONE WHEN', 'brand']], ...para(c.done),

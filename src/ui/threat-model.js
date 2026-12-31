@@ -403,6 +403,7 @@ export function topFor(top, choice, total, rows, heightOf, gap) {
   return next;
 }
 
+const CHECKED = { supported: ['The code leaves this open, by the AI (it may be wrong).', 'high'], unsupported: ['The code seems to stop this. Check, then press f if so.', 'green'], unsure: ['The code shown does not settle it.', 'amber'] };
 // Returns the lines, and where the chosen finding starts.
 function detail(data, ref, w, view) {
   const item = find(data, ref);
@@ -420,6 +421,20 @@ function detail(data, ref, w, view) {
     if (item.why) {
       head('WHY THIS THREAT');
       para(item.why);
+    }
+    if (item.check) {
+      const [label, style] = CHECKED[item.check.verdict];
+      head('CHECKED AGAINST THE CODE', style);
+      para(label, style);
+      if (item.check.evidence) para(item.check.evidence, 'dim');
+    }
+    if (item.tree?.length) {
+      head('ATTACK PATHS');
+      // Any one path is enough; the steps within it are all needed.
+      item.tree.forEach((steps, i) => {
+        para(`Way ${i + 1}`, 'teal');
+        steps.forEach((step, n) => para(`${n + 1}. ${step}`, '', '  '));
+      });
     }
     if (item.flow) {
       head('DATA FLOW');

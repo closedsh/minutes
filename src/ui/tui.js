@@ -5,7 +5,9 @@ import { formKey, threatFor } from './threat-model.js';
 import { mergeReview } from '../scan/merge.js';
 import { remediationPlan } from './artifacts.js';
 import { hashOf } from '../shared/hash.js';
-import { chatKey, chatEvent } from './chat-view.js';
+import { chatKey, chatEvent, ending } from './chat-view.js';
+import { CLASSES, classOf } from '../scan/classes.js';
+import { hunt, places, report } from '../scan/hunt.js';
 import { taggable } from './code-review.js';
 import { words, mcpCommand, skillsCommand } from '../model/extensions.js';
 import { readServers, describeServer } from '../model/mcp.js';
@@ -145,6 +147,8 @@ export function runTui(data, { mcp, onChange = () => {}, onCodeChange = () => {}
       view.busy = true;
       const controller = (running = new AbortController());
       timer = setInterval(() => { state.tick++; draw(); }, 100);
+      const [began, before, scanned] = [Date.now(), usage.tokens, Boolean(scanning)];
+      let how = 'Finished';
       try {
         onData(state.data);
         await chat.send(text, (event) => {
@@ -157,8 +161,10 @@ export function runTui(data, { mcp, onChange = () => {}, onCodeChange = () => {}
         }, controller.signal, state.settings);
       } catch (err) {
         const hint = err.status === 401 || /authentication method/i.test(err.message) ? ' Sign in with "ant auth login", set ANTHROPIC_API_KEY, or add a key on Settings.' : '';
+        how = controller.signal.aborted ? 'Stopped' : 'Failed';
         view.log.push(controller.signal.aborted ? { kind: 'note', text: 'Stopped. That turn was not kept.' } : { kind: 'error', text: (hint ? 'Not signed in.' : err.message) + hint });
       }
+      view.log.push({ kind: 'done', text: ending(how, Date.now() - began, usage.tokens - before, scanned || Boolean(scanning)) });
       clearInterval(timer);
       view.busy = false;
       if (view.ask) { view.input = view.ask.draft; view.ask = null; }
@@ -166,6 +172,79 @@ export function runTui(data, { mcp, onChange = () => {}, onCodeChange = () => {}
       if (!restored) draw();
     };
     const log = (text, kind = 'note') => state.chat.log.push({ kind, text });
+    // /code: looks for one kind of bug at a time, and says what it looked at.
+    const startHunt = async ({ ids, path }) => {
+      const view = state.chat;
+      if (!scanner || scanner.blocked) {
+        log(scanner?.blocked ?? 'This is the demo, so no model is connected.');
+        return draw();
+      }
+      view.busy = true;
+      const controller = (running = new AbortController());
+      const prefs = state.settings;
+      timer = setInterval(() => { state.tick++; draw(); }, 100);
+      const [began, before, scanned] = [Date.now(), usage.tokens, Boolean(scanning)];
+      let how = 'Finished';
+      await new Promise((r) => setImmediate(r));
+      try {
+        const files = scanner.files();
+        state = { ...state, data: { ...state.data, files } };
+        const ask = (prompt, schema, options) => scanner.ask(prompt, schema, options?.signal ?? controller.signal, undefined, prefs);
+        const remembered = scanner.memory ? scanner.memory.remember(ask, scanner.model(prefs)) : ask;
+        const lessons = scanner.memory?.playbook?.() ?? '';
+        // What is going on, above the input: a lane for each kind of bug and a line for each agent.
+        const lanes = Object.fromEntries(ids.map((id) => [id, { state: 'waiting', pass: '', doing: '', n: 0, total: 0, agents: {} }]));
+        const sum = { places: 0, vulnerable: 0, safe: 0, unsure: 0 };
+        const hunting = { label: 'CODE HUNT', titles: Object.fromEntries(ids.map((id) => [id, `@${id}`])), lanes, started: began, prompts: 0, tally: [] };
+        const tally = () => { hunting.tally = [['   so far  ', 'dim'], [`${sum.places} places`, 'tealBold'], [`  ${sum.vulnerable} vulnerable`, 'high'], [`  ${sum.safe} safe`, 'green'], [`  ${sum.unsure} unsure`, 'amber']]; };
+        tally();
+        state = { ...state, hunting };
+        const asked = () => { hunting.prompts++; };
+        for (const id of ids) {
+          const kind = classOf(id);
+          const lane = lanes[id];
+          Object.assign(lane, { state: 'running', started: Date.now(), doing: 'searching the code' });
+          view.log.push({ kind: 'tool', text: `code(@${id}${path ? ` ${path}` : ''})` });
+          draw();
+          await new Promise((r) => setImmediate(r));
+          const stats = await hunt({ ask: (prompt, schema, options) => { asked(); return remembered(prompt, schema, options); }, investigate: scanner.investigator?.(prefs, asked), kind, path, files, readLines: scanner.readLines, agents: scanner.agents(prefs), signal: controller.signal,
+            context: () => lessons, current: () => state.data,
+            apply: (next) => { keep(next); state = { ...state, data: next }; onData?.(next); draw(); },
+            onEvent: (text) => { view.log.push({ kind: 'result', text }); draw(); },
+            onStep: ({ stage, agent, done, file, doing, n, total }) => {
+              if (done) delete lane.agents[agent];
+              else lane.agents[agent] = { file, doing, since: Date.now() };
+              Object.assign(lane, { pass: stage, n, total });
+              draw();
+            } });
+          Object.assign(lane, { state: 'done', agents: {}, ended: Date.now() });
+          sum.places += stats.places; sum.vulnerable += stats.vulnerable?.length ?? 0; sum.safe += stats.safe; sum.unsure += stats.unsure.length;
+          tally();
+          view.log.push({ kind: 'assistant', text: report(kind, stats, path) });
+          draw();
+        }
+      } catch (err) {
+        how = controller.signal.aborted ? 'Stopped' : 'Failed';
+        view.log.push(controller.signal.aborted ? { kind: 'note', text: 'Stopped. What it had found is kept.' } : { kind: 'error', text: err.message });
+      }
+      view.tokens += Math.max(0, usage.tokens - before);
+      view.log.push({ kind: 'done', text: ending(how, Date.now() - began, usage.tokens - before, scanned || Boolean(scanning)) });
+      clearInterval(timer);
+      state = { ...state, hunting: null };
+      view.busy = false;
+      running = null;
+      if (!restored) draw();
+    };
+    // How many places each kind of bug has here, shown while /code is being typed.
+    const countPlaces = () => {
+      if (!/^\/code\s/.test(state.chat.input)) state.chat.classes = null;
+      else if (!state.chat.classes && scanner && !scanner.blocked) {
+        const files = scanner.files();
+        const read = new Map();
+        const readLines = (file) => { if (!read.has(file)) read.set(file, scanner.readLines(file)); return read.get(file); };
+        state.chat.classes = Object.fromEntries(CLASSES.map((c) => [c.id, places(c, files, readLines).reduce((n, f) => n + f.at.length, 0)]));
+      }
+    };
     let scanning = null; // AbortController of the scan in progress
     // Rules run first, so every tab fills at once. The model's notes then arrive one by one.
     const startScan = async (force = false) => {
@@ -176,6 +255,8 @@ export function runTui(data, { mcp, onChange = () => {}, onCodeChange = () => {}
       }
       const controller = (scanning = new AbortController());
       const prefs = state.settings; // one scan talks to one model
+      const [began, before, talking] = [Date.now(), usage.tokens, Boolean(running && state.chat.busy)];
+      let how = 'Scan finished';
       state = { ...state, scanning: 'scanning…' };
       draw();
       await new Promise((r) => setImmediate(r));
@@ -215,7 +296,8 @@ export function runTui(data, { mcp, onChange = () => {}, onCodeChange = () => {}
         draw();
         const stats = await runPipeline({
           ask: (text, schema) => { prompt(); return scanner.ask(text, schema, controller.signal, token, prefs); },
-          files, readLines: scanner.readLines, knowledge: scanner.knowledge, memory: scanner.memory, codeql: prefs.codeql ? scanner.analyze : undefined, query: prefs.codeql ? scanner.query : undefined, points: prefs.codeql ? scanner.points : undefined, force, signal: controller.signal, model: scanner.model(prefs), agents: progress.limit,
+          deep: Boolean(prefs.apiUrl), investigate: scanner.investigator?.(prefs, prompt),
+          files, readLines: scanner.readLines, knowledge: scanner.knowledge, memory: scanner.memory, codeql: prefs.codeql ? scanner.analyze : undefined, query: prefs.codeql ? scanner.query : undefined, probe: prefs.codeql ? scanner.probe : undefined, points: prefs.codeql ? scanner.points : undefined, force, signal: controller.signal, model: scanner.model(prefs), agents: progress.limit,
           current: () => state.data,
           apply: (next) => { keep(next); progress.found = count(next); state = { ...state, data: next }; onData(next); draw(); },
           onStep: step,
@@ -236,10 +318,12 @@ export function runTui(data, { mcp, onChange = () => {}, onCodeChange = () => {}
         writeReports(state.data);
         log('CodeQL misses bugs, and a small local model can explain them wrongly. No findings does not mean the code is safe.');
       } catch (err) {
+        how = controller.signal.aborted ? 'Scan stopped' : 'Scan failed';
         log(controller.signal.aborted ? 'Model scan stopped. What it had found is kept.' : `${err.message}`, controller.signal.aborted ? 'note' : 'error');
       }
       clearInterval(reviewTimer);
       scanning = null;
+      log(ending(how, Date.now() - began, usage.tokens - before, talking || state.chat.busy), 'done');
       flush(); // what the last second of the scan found
       state = { ...state, scanning: '', progress: null };
       if (!restored) draw();
@@ -450,7 +534,9 @@ export function runTui(data, { mcp, onChange = () => {}, onCodeChange = () => {}
       if (ch === '/' && mcp) state.chat.skills = listSkills();
       if (ch === '@' || state.chat.input.includes('@')) state.chat.finds = taggable(state.data);
       const action = chatKey(state.chat, ch, key, selectedFinding(state));
-      if (action?.scan) startScan(true);
+      countPlaces();
+      if (action?.hunt) startHunt(action.hunt);
+      else if (action?.scan) startScan(true);
       else if (action === 'stop') running?.abort();
       else if (action === 'leave' && scanning) scanning.abort();
       else if (action === 'leave') state = update(state, 'escape');

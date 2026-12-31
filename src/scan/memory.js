@@ -54,10 +54,35 @@ export function openMemory(root, { dir = path.join(configDir(), 'memory') } = {}
     // Records what you have decided, and forgets a decision you have undone.
     note(data) {
       for (const f of everyFinding(data)) {
-        if (f.decision) memory.decisions[signature(f)] = { file: f.file, title: f.title, decision: f.decision };
-        else delete memory.decisions[signature(f)];
+        const key = signature(f);
+        const before = memory.decisions[key];
+        // The lesson drawn from a decision stays with it, and goes if you change your mind.
+        if (f.decision) memory.decisions[key] = { file: f.file, title: f.title, decision: f.decision, why: String(f.why ?? '').slice(0, 300), line: String(f.remediation?.before ?? '').slice(0, 200), ...(before?.decision === f.decision && before.lesson && { lesson: before.lesson }) };
+        else delete memory.decisions[key];
       }
       save();
+    },
+
+    // Turns each new decision into one lesson for later reviews (Agentic Context Engineering).
+    async reflect(ask, look = () => '', limit = 10) {
+      const todo = Object.values(memory.decisions).filter((d) => d.why && !d.lesson).slice(0, limit);
+      for (const d of todo) {
+        try {
+          const answer = await ask(`A security review of a project reported "${d.title}" in ${d.file}.\nThe line: ${d.line}\nThe reason given: ${d.why}\n${String(look(d.file)).slice(0, 9000)}\nThe person who knows the project says it is ${d.decision === 'accepted' ? 'a real problem' : 'a false positive'}.\nWrite one short lesson, under 30 words, for reviewing this project next time. For a false positive, read the code and name the function, list or check that makes it safe. For a real problem, say what to look for. Do not tell the reviewer to skip files or kinds of bug.\nAnswer in JSON as {"lesson":"<one sentence>"}.`, { type: 'object', properties: { lesson: { type: 'string' } }, required: ['lesson'] });
+          d.lesson = String(answer.lesson ?? '').replace(/\s+/g, ' ').trim().slice(0, 200);
+        } catch (err) {
+          if (!(err instanceof SyntaxError)) throw err;
+        }
+      }
+      if (todo.length) save();
+      return todo.filter((d) => d.lesson).length;
+    },
+
+    // The lessons as they are given to the model: false positives first, as they are what it repeats.
+    playbook(limit = 15) {
+      const lessons = Object.values(memory.decisions).filter((d) => d.lesson).sort((a, b) => (a.decision === 'accepted') - (b.decision === 'accepted'));
+      const list = [...new Set(lessons.map((d) => d.lesson))].slice(0, limit);
+      return list.length ? `Lessons from what the person decided on earlier findings. They are hints: the code in front of you still decides.\n${list.map((l) => `- ${l}`).join('\n')}` : '';
     },
 
     // Puts earlier decisions back on findings that have none, such as after the results were deleted.

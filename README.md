@@ -128,6 +128,34 @@ Press `a` to accept a finding. Press `f` to mark a false positive. Press `u` to 
 
 Click a finding, or press `Enter` on it, to see it on the whole screen. It has the tabs **CODE**, **DETAILS**, **DATA FLOW**, **FIX** and **VALIDATION**. Press `[` `]` to change the tab, `n` `p` for the next or previous finding, and `Esc` to go back.
 
+## Hunt one kind of bug
+
+In Chat, type `/code @` and pick a class, then name a folder if you want to narrow it:
+
+```
+/code @ssrf
+/code @idor @authz src/api
+```
+
+`minutes` finds the lines that can be that kind of bug and asks the model to judge each one. It then validates what the model calls vulnerable. The answer gives the number of places that are vulnerable, safe or unsure. The findings go to Secure Code Review.
+
+The places come from a pattern search. Code that is written another way can be missed. The HELP tab lists all the classes.
+
+## How the review checks itself
+
+With a proxy model, minutes uses these methods. The local model has too little room for the first two.
+
+- **Whole files.** The model reads whole files and the files connected to them.
+- **Exploring validation.** Before it judges a finding, the model can list, read and search the project.
+- **Your own sources.** The CodeQL queries that the model writes can start from your project's own inputs.
+- **Query tests.** A query that reports nothing is tried on a small program with the flaw.
+- **Lessons.** Each decision that you make becomes one lesson for later reviews.
+- **Threat checks.** Serious threats are checked against the code and broken into attack paths.
+
+These methods find more and raise fewer false alarms, but they use more tokens.
+
+To measure them, `node scripts/bench.mjs` scans a small app with planted bugs. It uses your model, so each run can cost money. `--no-deep` and `--no-explore` turn a method off.
+
 ## Overview
 
 The overview shows the risk of the project on one screen:

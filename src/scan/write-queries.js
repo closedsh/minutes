@@ -1,5 +1,7 @@
 // CodeQL queries the model writes for this project, on top of the published ones. It first says what is
-// worth checking here, then writes one query for each, and corrects it from the compiler's errors.
+// worth checking here, naming this project's own sources and sinks (IRIS), then writes one query for each,
+// and corrects it from the compiler's errors. A query that reports nothing is tried on a small program with
+// the flaw, because silence alone does not say whether the code is safe or the query is wrong (ARQ).
 // A query can only read the database: the language has no way to run anything or to write files.
 import { languageOf } from '../analysis/codeql.js';
 import { object, oneOf, text, shape } from './model-review.js';
@@ -20,6 +22,18 @@ export const FORMS = {
     'exists(DataFlow::CallNode c | c.getCalleeName() = "myFunction" and node = c.getArgument(0))',
     'exists(DataFlow::MethodCallNode c | c.getMethodName() = "query" and node = c.getArgument(0))',
     'node = DataFlow::moduleMember("fs", ["readFile", "writeFile"]).getACall().getArgument(0)',
+  ],
+};
+
+// The same for a source of this project's own, added to the outside requests.
+export const SOURCES = {
+  python: [
+    'exists(DataFlow::CallCfgNode c | c.getFunction().asCfgNode().(NameNode).getId() = "read_message" and node = c)',
+    'exists(DataFlow::MethodCallNode c | c.getMethodName() = "receive" and node = c)',
+  ],
+  javascript: [
+    'exists(DataFlow::CallNode c | c.getCalleeName() = "readMessage" and node = c)',
+    'exists(DataFlow::MethodCallNode c | c.getMethodName() = "receive" and node = c)',
   ],
 };
 
@@ -65,16 +79,17 @@ function about(data, language) {
 }
 
 // `run(language, ql)` compiles and runs one query and returns its alerts, or throws with the compiler's errors.
-export async function writeQueries({ ask, data, languages, run, signal, agents = 1, onStep = () => {}, onEvent = () => {} }) {
+// `probe(language, ql, code)` says how many alerts it has on a program of its own.
+export async function writeQueries({ ask, data, languages, run, probe, signal, agents = 1, onStep = () => {}, onEvent = () => {} }) {
   const result = { alerts: [], tried: 0, ran: 0 };
   for (const language of languages.filter((l) => EXAMPLES[l])) {
     const facts = about(data, language);
     let checks = [];
     try {
       onStep({ doing: `choosing what else to check in ${language}` });
-      const answer = await ask(shape(`${facts}\n\nCodeQL's published queries for every common weakness have already run. Name up to ${CHECKS} taint checks of ${language} code worth writing for this project in particular: a dangerous function of its own, a library the published queries may not know, or data that reaches something sensitive. Each needs outside input as its source and a function call as its sink.`,
-        { checks: [{ name: '<short name>', cwe: 'CWE-<number>', severity: 'critical | high | medium | low', sink: '<the exact function or method called, and which argument>' }] }),
-      object({ checks: { type: 'array', maxItems: CHECKS, items: object({ name: text, cwe: text, severity: oneOf(Object.keys(SEVERITY)), sink: text }) } }));
+      const answer = await ask(shape(`${facts}\n\nCodeQL's published queries for every common weakness have already run. Name up to ${CHECKS} taint checks of ${language} code worth writing for this project in particular: a dangerous function of its own, a library the published queries may not know, or data that reaches something sensitive. Each needs a source of untrusted data and a function call as its sink. The source is "request" for web input, or else the function or method of this project or its libraries that returns data someone else controls, such as a queue, an uploaded or shared file, a third party's answer or a stored value users set.`,
+        { checks: [{ name: '<short name>', cwe: 'CWE-<number>', severity: 'critical | high | medium | low', source: 'request | <the function or method that returns untrusted data>', sink: '<the exact function or method called, and which argument>' }] }),
+      object({ checks: { type: 'array', maxItems: CHECKS, items: object({ name: text, cwe: text, severity: oneOf(Object.keys(SEVERITY)), source: text, sink: text }) } }));
       checks = (answer.checks ?? []).filter((c) => short(c.name) && short(c.sink)).slice(0, CHECKS);
     } catch (err) {
       if (!(err instanceof SyntaxError)) throw err;
@@ -85,13 +100,23 @@ export async function writeQueries({ ask, data, languages, run, signal, agents =
       result.tried++;
       const name = short(check.name, 80);
       let wrong = '';
+      const own = short(check.source, 200);
+      const from = own && !/^request\b/i.test(own) ? `\n\nOutside requests are not its only source: data returned by ${own} is untrusted too. Add it to isSource with "or", in one of these forms:\n${SOURCES[language].join('\n')}` : '';
       for (let attempt = 1; attempt <= TRIES; attempt++) {
         onStep({ agent, doing: `${attempt > 1 ? 'correcting' : 'writing'} "${name.slice(0, 40)}"`, n: finished, total: checks.length });
         try {
-          const answer = await ask(shape(`${facts}\n\nWrite a CodeQL query for ${language} that finds outside input reaching: ${short(check.sink, 300)} (${name}).\n\nThis query compiles and shows the form to keep. Change the sink, and add a source or an isBarrier predicate if this project needs one:\n\n${EXAMPLES[language]}\n\nOther forms of the sink line that compile:\n${FORMS[language].join('\n')}${wrong}\n\nAnswer with the whole query.`, { query: '<the whole query>' }),
-            { ...object({ query: text }), maxTokens: 2500 });
+          const answer = await ask(shape(`${facts}\n\nWrite a CodeQL query for ${language} that finds outside input reaching: ${short(check.sink, 300)} (${name}).\n\nThis query compiles and shows the form to keep. Change the sink, and add a source or an isBarrier predicate if this project needs one:\n\n${EXAMPLES[language]}\n\nOther forms of the sink line that compile:\n${FORMS[language].join('\n')}${from}${wrong}\n\nAnswer with the whole query, and a test: a small ${language} program with this flaw, in one file, where a web request handler passes the untrusted value to the sink.`, { query: '<the whole query>', test: '<the whole program>' }),
+            { ...object({ query: text, test: text }), maxTokens: 3500 });
           onStep({ agent, doing: `running "${name.slice(0, 40)}"`, n: finished, total: checks.length });
-          const alerts = await run(language, withHeader({ ...check, name }, answer.query), { signal });
+          const ql = withHeader({ ...check, name }, answer.query);
+          const alerts = await run(language, ql, { signal });
+          if (!alerts.length && probe && short(answer.test)) {
+            onStep({ agent, doing: `testing "${name.slice(0, 40)}"`, n: finished, total: checks.length });
+            // A program CodeQL cannot read says nothing about the query, so that is not held against it.
+            const hits = await probe(language, ql, String(answer.test), { signal }).catch(() => null);
+            if (hits === 0 && attempt < TRIES) throw Object.assign(new Error('silent'), { silent: String(answer.test).slice(0, 2000) });
+            if (hits === 0) onEvent({ type: 'step', text: `AI query "${name}" found nothing, even in a program with the flaw, so its silence means nothing.` });
+          }
           result.ran++;
           if (alerts.length > PER_QUERY) onEvent({ type: 'step', text: `AI query "${name}" matched ${alerts.length} places, so it was left out as too broad.` });
           else result.alerts.push(...alerts);
@@ -99,8 +124,8 @@ export async function writeQueries({ ask, data, languages, run, signal, agents =
           break;
         } catch (err) {
           signal?.throwIfAborted();
-          if (!(err instanceof SyntaxError) && !err.compile) throw err;
-          wrong = err.compile ? `\n\nYour last query did not compile:\n${err.compile}\nCorrect it.` : '';
+          if (!(err instanceof SyntaxError) && !err.compile && !err.silent) throw err;
+          wrong = err.compile ? `\n\nYour last query did not compile:\n${err.compile}\nCorrect it.` : err.silent ? `\n\nYour last query compiled but found nothing in this program, which has the flaw:\n${err.silent}\nCorrect the source or the sink.` : '';
           if (attempt === TRIES) onEvent({ type: 'step', text: `AI query "${name}" did not compile after ${TRIES} tries.` });
         }
       }

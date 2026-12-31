@@ -50,6 +50,8 @@ export const StoredModel = z.object({
     flow: z.string().optional(), // the data flow the threat was written for
     why: z.string().optional(), // what in the design makes it possible
     rating: z.string().optional(), // why that severity and likelihood
+    check: z.object({ verdict: z.enum(['supported', 'unsupported', 'unsure']), evidence: z.string() }).optional(), // against the code
+    tree: z.array(z.array(z.string())).optional(), // the ways to carry it out, each a list of steps
     decision: z.string().nullable().optional(), // yours: real or a false alarm
     fixStatus: z.string().optional(), // of its ticket
     ticket: z.record(z.string(), z.string()).optional(), // what you rewrote on its ticket

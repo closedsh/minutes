@@ -1,3 +1,9 @@
+import { ending } from '../src/ui/chat-view.js';
+import { CLASSES, classOf } from '../src/scan/classes.js';
+import { hunt, places, report } from '../src/scan/hunt.js';
+import { pieces, SMALL, LARGE } from '../src/scan/model-review.js';
+import { neighbours, behind } from '../src/scan/context.js';
+import { checkThreats } from '../src/scan/attack.js';
 import { taggable } from '../src/ui/code-review.js';
 import { asksToAdd } from '../src/model/add-threat.js';
 import { closed } from '../src/model/model.js';
@@ -585,6 +591,7 @@ test('with a URL the model is that proxy, the key goes only there, and answers a
   assert.deepEqual(state.pending, { type: 'test' });
   assert.match(render({ ...state, test: { ok: true, text: 'Proxy works' } }, 100, 30).join('\n'), /run test[\s\S]*✓ Proxy works/);
 });
+
 
 test('the opening screen shows the clock until you start, and drops it when there is no room', () => {
   const state = initialState(demo);
@@ -1621,4 +1628,119 @@ test('@ in Chat tags a finding and sends it with the question', () => {
   const sent = chatKey(chat, '', { name: 'return' }).send;
   assert.equal(sent.match(/<\/finding>/g).length, 1);
   assert.equal(asksToAdd(sent.replace(/<finding[^>]*>[\s\S]*?<\/finding>/g, '')), false);
+});
+
+test('a long file is cut where a function starts, and a short one is read whole', () => {
+  const lines = Array.from({ length: 900 }, (_, i) => (i % 90 === 0 ? `def f${i}():` : '    pass'));
+  const cut = pieces(lines, LARGE.lines);
+  assert.deepEqual(cut, [[0, 360], [360, 720], [720, 900]]);
+  assert.deepEqual(pieces(lines.slice(0, 300), LARGE.lines), [[0, 300]]);
+  assert.equal(pieces(lines, SMALL.lines).length, 18);
+});
+
+test('connected files are shown to a large model, within a limit', () => {
+  const files = { 'a.py': ['import b'], 'b.py': ['def clean(x):', '    return x'], 'c.py': ['import a'] };
+  const graph = { nodes: new Map([['a.py', { imports: ['b.py'], importedBy: ['c.py'] }]]) };
+  const read = (f) => files[f];
+  assert.match(neighbours('a.py', { graph }, read), /report bugs only in this file[\s\S]*--- b\.py\ndef clean[\s\S]*--- c\.py/);
+  assert.equal(neighbours('b.py', { graph }, read), '');
+  assert.equal(neighbours('a.py', { graph }, read, 10), '');
+  // A lesson is written from two steps of imports, where the check often is.
+  const chain = { nodes: new Map([['c.py', { imports: ['a.py'] }], ['a.py', { imports: ['b.py'] }]]) };
+  assert.match(behind('c.py', chain, read), /--- c\.py[\s\S]*--- a\.py[\s\S]*--- b\.py/);
+});
+
+test('a decision becomes a lesson, which goes when the decision does', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lesson-'));
+  const memory = openMemory('/a/project', { dir });
+  const finding = { file: 'a.py', title: 'SQL injection', why: 'joined', decision: 'false_positive', remediation: { before: 'q(x)' } };
+  const data = { findings: [finding], codeResults: {} };
+  memory.note(data);
+  let asked = 0;
+  const ask = async () => (asked++, { lesson: 'q() binds its parameters.' });
+  assert.equal(await memory.reflect(ask), 1);
+  memory.note(data); // saving again keeps the lesson
+  assert.equal(await memory.reflect(ask), 0);
+  assert.equal(asked, 1);
+  assert.match(memory.playbook(), /hints[\s\S]*- q\(\) binds its parameters\./);
+  memory.note({ findings: [{ ...finding, decision: null }], codeResults: {} });
+  assert.equal(memory.playbook(), '');
+  fs.rmSync(dir, { recursive: true });
+});
+
+test('a query that says nothing about a program with the flaw is corrected', async () => {
+  const prompts = [];
+  const ask = async (prompt, schema) => {
+    prompts.push(prompt);
+    if (schema.properties.checks) return { checks: [{ name: 'Queue to shell', cwe: 'CWE-78', severity: 'high', source: 'queue.receive', sink: 'os.system, argument 0' }] };
+    return { query: 'import python\nselect 1', test: 'import os\nos.system(queue.receive())' };
+  };
+  let tried = 0;
+  const made = await writeQueries({ ask, data: { entries: [], exits: [] }, languages: ['python'], run: async () => [], probe: async () => (++tried === 1 ? 0 : 1) });
+  assert.equal(made.ran, 1);
+  assert.equal(tried, 2);
+  assert.match(prompts[1], /data returned by queue\.receive is untrusted[\s\S]*isSource/);
+  assert.match(prompts[2], /found nothing in this program[\s\S]*os\.system\(queue\.receive\(\)\)/);
+});
+
+test('serious threats are checked against the code and broken into attack paths', async () => {
+  const files = demoFiles();
+  let data = { ...demo, threats: [
+    { id: 'D-1', title: 'Read invoices', severity: 'high', stride: 'Tampering', description: 'An outside user can read invoices.', files: [Object.keys(files)[0]], actors: [], assets: [] },
+    { id: 'D-2', title: 'Minor', severity: 'low', stride: 'Tampering', description: 'x', files: [], actors: [], assets: [] },
+  ] };
+  const ask = async () => ({ verdict: 'supported', evidence: 'line 3', paths: [{ steps: ['Sign in', 'Change the id'] }, { steps: [] }] });
+  const stats = await checkThreats({ ask, current: () => data, apply: (next) => { data = next; }, readLines: (f) => files[f] });
+  assert.deepEqual(stats, { supported: 1, unsupported: 0, unsure: 0 });
+  assert.deepEqual(data.threats[0].tree, [['Sign in', 'Change the id']]);
+  assert.equal(data.threats[1].check, undefined);
+  const screen = render({ ...threatsTab(data) }, 140, 70).join('\n');
+  assert.match(screen, /CHECKED AGAINST THE CODE[\s\S]*ATTACK PATHS[\s\S]*Way 1[\s\S]*1\. Sign in/);
+});
+
+test('/code suggests kinds of bug after @, and runs the ones named', () => {
+  const chat = { ...newChat(), input: '/code @', classes: { ssrf: 2 } };
+  const found = suggestions(chat);
+  assert.equal(found.length, CLASSES.length);
+  assert.equal(found[0].label, '@ssrf'); // what can apply here comes first
+  assert.match(found[0].help, /2 places/);
+  for (const ch of 'idor') chatKey(chat, ch, { name: ch });
+  assert.deepEqual(chatKey(chat, '\r', { name: 'return' }), { hunt: { ids: ['idor'], path: '' } });
+  chat.input = '/code @ssrf @path src/api';
+  assert.deepEqual(chatKey(chat, '\r', { name: 'return' }), { hunt: { ids: ['ssrf', 'path'], path: 'src/api' } });
+  chat.input = '/code @nothing ';
+  assert.equal(chatKey(chat, '\r', { name: 'return' }), null);
+  assert.match(chat.log.at(-1).text, /No class called nothing/);
+});
+
+test('a hunt says what was vulnerable, safe and unsure, and saves only what stands', async () => {
+  const sources = { 'app.py': ['requests.get(a)', 'requests.get(b)', 'requests.get(c)', 'requests.get(d)', '# requests.get(e)', 'from x import requests.get(f)'] };
+  const readLines = (f) => sources[f];
+  const kind = classOf('ssrf');
+  assert.deepEqual(places(kind, ['app.py'], readLines)[0].at, [1, 2, 3, 4]); // not the comment or the import
+  assert.deepEqual(places(kind, ['app.py'], readLines, 'lib'), []);
+  let data = { codeResults: {}, findings: [] };
+  const ask = async (prompt) => (prompt.includes('Judge each of these lines')
+    ? { places: [['1', 'vulnerable'], ['2', 'safe'], ['4', 'vulnerable']].map(([line, verdict]) => ({ line, verdict, why: 'w', title: `bug ${line}`, fix: 'f', severity: 'high' })) }
+    : { verdict: prompt.includes('bug 4') ? 'rejected' : 'confirmed', reason: 'r' });
+  const said = [];
+  const stages = new Set();
+  const stats = await hunt({ ask, kind, files: ['app.py'], readLines, current: () => data, apply: (next) => { data = next; }, onEvent: (t) => said.push(t), onStep: (s) => stages.add(s.stage) });
+  assert.match(said.join('\n'), /matched 4 place\(s\) in 1 file[\s\S]*app\.py: 2 vulnerable, 1 safe, 1 unsure[\s\S]*Validating 2[\s\S]*Kept "bug 1"/);
+  assert.deepEqual([...stages], ['judging', 'validating']);
+  assert.deepEqual(stats.vulnerable.map((v) => [v.line, v.verdict]), [[1, 'confirmed']]);
+  assert.equal(stats.safe, 2); // one judged safe, one disproved by validation
+  assert.deepEqual(stats.unsure.map((u) => u.line), [3]); // the model did not answer for it
+  assert.deepEqual(data.codeResults['app.py'].findings.map((f) => [f.by, f.tag, f.startLine]), [['hunt', 'ssrf', 1]]);
+  assert.match(report(kind, stats), /checked 4 place\(s\) in 1 file\(s\): 1 vulnerable, 0 already listed, 2 safe, 1 unsure/);
+  // Run again: the same finding is not listed twice.
+  await hunt({ ask, kind, files: ['app.py'], readLines, current: () => data, apply: (next) => { data = next; } });
+  assert.equal(data.codeResults['app.py'].findings.length, 1);
+});
+
+test('the line after finished work says what it used and how long it took', () => {
+  assert.equal(ending('Finished', 75_000, 24253), 'Finished · 24,253 tokens · 1m 15s');
+  assert.equal(ending('Stopped', 2000, 0), 'Stopped · no tokens used · 2s');
+  const chat = { ...newChat(), log: [{ kind: 'done', text: ending('Finished', 1000, 10) }] };
+  assert.match(chatLines(chat, 80, 20, { model: 'm' }).map((l) => l.map(([t]) => t).join('')).join('\n'), /✓ Finished · 10 tokens · 1s/);
 });

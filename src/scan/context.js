@@ -44,6 +44,41 @@ export function relatedCode(file, knowledge, readLines, limit = 1800) {
   return out.length ? `Code in other files that calls this file or is called by it:\n${out.join('\n')}`.slice(0, limit) : '';
 }
 
+const NEIGHBOUR = 120; // lines of one neighbouring file
+
+// For a model with room: the files this one uses or is used by, and the functions on the other side of its
+// calls, so that a check or a source in another file is seen. Files it uses come first: the checks are there.
+export function neighbours(file, { graph, knowledge }, readLines, limit = 9000) {
+  const node = graph?.nodes.get(file);
+  const called = (knowledge?.byFile.get(file) ?? []).flatMap((s) => [...s.calls, ...s.calledBy]).map((id) => knowledge.symbols.get(id).file);
+  const out = [];
+  let size = 0;
+  for (const other of new Set([...(node?.imports ?? []), ...called, ...(node?.importedBy ?? [])])) {
+    if (other === file) continue;
+    let lines;
+    try { lines = readLines(other); } catch { continue; }
+    const part = `--- ${other}\n${lines.slice(0, NEIGHBOUR).map(redact).join('\n')}`;
+    if (size + part.length > limit) continue; // a smaller one may still fit
+    out.push(part);
+    size += part.length;
+  }
+  return out.length ? `Code of the files this one is connected to. Use it to judge this file; report bugs only in this file.\n${out.join('\n')}` : '';
+}
+
+// A file, the files it uses and the files those use: where a check that makes it safe is likely to be.
+export function behind(file, graph, readLines, limit = 9000) {
+  const uses = (f) => graph?.nodes.get(f)?.imports ?? [];
+  let size = 0;
+  return [...new Set([file, ...uses(file), ...uses(file).flatMap(uses)])].flatMap((name) => {
+    let lines;
+    try { lines = readLines(name); } catch { return []; }
+    const part = `--- ${name}\n${lines.slice(0, NEIGHBOUR).map(redact).join('\n')}`;
+    if (size + part.length > limit) return [];
+    size += part.length;
+    return [part];
+  }).join('\n');
+}
+
 export function fileContext(file, { data, graph, knowledge, alerts = [], memory, limit = 3000 }) {
   const { hld } = data;
   const node = graph?.nodes.get(file);
