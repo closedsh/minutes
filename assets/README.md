@@ -78,6 +78,10 @@ Drawn by the app from made-up sample data. To remake them: `uv run --with pillow
 
 ![17-help](17-help.png)
 
+## Tickets
+
+![21-tickets](21-tickets.png)
+
 ## Mcp servers
 
 ![20-mcp-servers](20-mcp-servers.png)

@@ -24,7 +24,7 @@ import { judge } from '../src/scan/alerts.js';
 import { createModelChat, withoutMarkers } from '../src/model/model.js';
 import { runTool } from '../src/model/tools.js';
 import { inView, paint } from '../src/ui/text.js';
-import { dividerAt, dragDivider, sizeKey, columnsOf, redraw, render, update, initialState, click, frame, selectedText } from '../src/ui/view.js';
+import { sizesByName, sizesByTab, dividerAt, dragDivider, sizeKey, columnsOf, redraw, render, update, initialState, click, frame, selectedText } from '../src/ui/view.js';
 import { createMouse } from '../src/ui/mouse.js';
 import { redact } from '../src/shared/redact.js';
 import { addThreat } from '../src/model/add-threat.js';
@@ -33,6 +33,7 @@ import { createMcp } from '../src/model/mcp.js';
 import { mcpCommand, skillsCommand, words } from '../src/model/extensions.js';
 import { listSkills, readSkill, skillFiles } from '../src/model/skills.js';
 import { prefFormKey } from '../src/ui/integrations.js';
+import { buildTickets, ticketFormKey } from '../src/ui/tickets.js';
 import http from 'node:http';
 import { SETTINGS, DEFAULTS } from '../src/project/settings.js';
 import { ask as askModel, testConnection, agentsOf } from '../src/model/model.js';
@@ -72,7 +73,7 @@ process.env.XDG_CONFIG_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'harness-con
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'harness-'));
 
 // The threat model opens on its diagram; the threats are the next section.
-const threatsTab = (data) => update(update(update(initialState(data), '2'), ']'), ']');
+const threatsTab = (data) => update(update(update(initialState(data), '3'), ']'), ']');
 
 test('repo reads stay inside the root and skip secrets', () => {
   const root = tmp();
@@ -103,7 +104,7 @@ test('terminal control characters are removed', () => {
 
 test('every screen line has the terminal width', () => {
   for (const width of [40, 80, 100, 160]) {
-    for (const tab of ['1', '2', '3', '4', '5', '6', '7', '8']) {
+    for (const tab of ['1', '3', '4', '5', '6', '7', '8', '9']) {
       for (const color of [false, true]) {
         const lines = render(update(initialState(graphData()), tab), width, 30, { color });
         assert.equal(lines.length, 30);
@@ -114,7 +115,7 @@ test('every screen line has the terminal width', () => {
 });
 
 test('keys select, decide and undo', () => {
-  let state = update(update(initialState(demo), '2'), '['); // the remediations section
+  let state = update(update(initialState(demo), '3'), '['); // the remediations section
   state = update(state, 'a'); // the first finding
   assert.deepEqual(state.data.findings.map((f) => f.decision).filter(Boolean), ['accepted']);
   assert.ok(demo.findings.every((f) => !f.decision));
@@ -187,7 +188,7 @@ test('model, review and reload work end to end without a network', async () => {
   assert.match(JSON.stringify(requests[1].messages.at(-1)), /SELECT/); // the tool really ran
   const { data, persist } = openScreenData(root);
   assert.equal(data.findings[0].code.lines[1], '    db.execute(f"SELECT {q}")');
-  persist(update(update(initialState(data), '3'), 'a').data);
+  persist(update(update(initialState(data), '4'), 'a').data);
   assert.equal(load(root, 'findings.json').findings[0].decision, 'accepted');
 });
 
@@ -238,18 +239,18 @@ test('chat streams a reply, runs tools and drops a failed turn', async () => {
 test('chat is the default tab and Esc toggles to Review', () => {
   const state = initialState(demo);
   assert.equal(state.tab, 0);
-  assert.equal(update(state, 'escape').tab, 1);
-  assert.equal(update(update(state, '6'), 'escape').tab, 0);
+  assert.equal(update(state, 'escape').tab, 2); // the threat model
+  assert.equal(update(update(state, '7'), 'escape').tab, 0);
 });
 
 test('Shift+Tab cycles through every tab and back to Chat', () => {
   let state = initialState(demo);
-  const seen = [1, 2, 3, 4, 5, 6, 7, 8].map(() => (state = update(state, 'shift-tab')).tab);
-  assert.deepEqual(seen, [1, 2, 3, 4, 5, 6, 7, 0]);
+  const seen = [1, 2, 3, 4, 5, 6, 7, 8, 9].map(() => (state = update(state, 'shift-tab')).tab);
+  assert.deepEqual(seen, [1, 2, 3, 4, 5, 6, 7, 8, 0]);
 });
 
 test('settings change, save one key at a time and ignore bad values', () => {
-  let state = update(initialState(demo), '7');
+  let state = update(initialState(demo), '8');
   state = update(state, 'return');
   assert.equal(state.settings.model, 'claude-sonnet-5-6');
   assert.equal(update(state, 'left').settings.model, 'claude-opus-5-6');
@@ -262,7 +263,7 @@ test('settings change, save one key at a time and ignore bad values', () => {
 });
 
 test('API key is masked, private, unreadable by the model and never follows env to a custom URL', () => {
-  let state = update(initialState(demo), '7');
+  let state = update(initialState(demo), '8');
   for (let i = 0; i < 3; i++) state = update(state, 'down');
   state = update(state, 'return');
   for (const ch of 'sk-secret-ABCD1234') state = editKey(state, ch, {});
@@ -325,7 +326,7 @@ test('subagents run side by side and report back in order', async () => {
 test('SECURE CODE REVIEW: findings first, then files and code, then details', () => {
   const file = 'api/orders.py';
   const data = { ...demo, findings: [], files: demoCode.files, readFile: (f) => demoCode.contents[f], codeResults: { [file]: { summary: '', findings: demoCode.results[file], hash: hashOf(demoCode.contents[file]) } } };
-  let state = update(initialState(data), '3');
+  let state = update(initialState(data), '4');
   const screen = () => render(state, 140, 36).join('\n');
   assert.match(screen(), /FINDINGS.*FILES.*DETAILS/);
   assert.match(screen(), /▶ +3 │/); // starts on the worst finding
@@ -369,15 +370,15 @@ test('import graph resolves files, packages and cycles', () => {
 });
 
 test('GRAPHS draws and exports, ARTIFACTS previews', () => {
-  let state = update(initialState(graphData()), '4');
+  let state = update(initialState(graphData()), '5');
   const screen = () => render(state, 140, 36).join('\n');
   assert.match(screen(), /IMPORTED BY[\s\S]*IMPORTS/);
   state = update(state, 'e');
-  state = update(state, '5');
+  state = update(state, '6');
   assert.match(screen(), /graph-file-[\s\S]*flowchart LR/);
   state = update(state, 't');
   assert.match(screen(), /Threat model: [^\n]*\n[^\n]*━/); // formatted, without the # marks
-  for (const tab of ['4', '5']) for (const width of [40, 80, 140]) for (const line of render(update(state, tab), width, 24)) assert.equal([...line].length, width);
+  for (const tab of ['5', '6']) for (const width of [40, 80, 140]) for (const line of render(update(state, tab), width, 24)) assert.equal([...line].length, width);
 });
 
 test('reports leave out false positives, and artifacts never overwrite or follow links', () => {
@@ -410,7 +411,7 @@ test('seven sections are linked, and links lead there and back', () => {
 });
 
 test('fix status, export plan, and re-review only confirms what it can', () => {
-  let state = update(initialState(demo), '2');
+  let state = update(initialState(demo), '3');
   state = { ...state, tm: { ...state.tm, section: 7 } };
   state = update(update(state, 's'), 's'); // to do → doing → done
   const done = state.data.findings.find((f) => f.fixStatus === 'done');
@@ -448,7 +449,7 @@ test('o opens the code of a threat on CODE REVIEW, where decisions reach the thr
   const files = demoFiles();
   const data = { ...demo, files: Object.keys(files).sort(), readFile: (f) => files[f], codeResults: {} };
   let state = update(threatsTab(data), 'o');
-  assert.equal(state.tab, 2);
+  assert.equal(state.tab, 3);
   assert.match(render(state, 140, 40).join('\n'), /▶ +44 │ +inv = db\.get[\s\S]*\[T1\]|\[T1\][\s\S]*▶ +44 │/);
   state = update(state, 'a');
   assert.equal(state.data.findings[0].decision, 'accepted');
@@ -578,7 +579,7 @@ test('with a URL the model is that proxy, the key goes only there, and answers a
   const bad = await testConnection({ ...prefs, customModel: 'nope' });
   assert.match(bad.text, /404.*\[key\].*good-model/);
   server.close();
-  const state = update({ ...initialState(demo), tab: 6, setting: SETTINGS.findIndex((s) => s.key === 'test') }, 'return');
+  const state = update({ ...initialState(demo), tab: 7, setting: SETTINGS.findIndex((s) => s.key === 'test') }, 'return');
   assert.deepEqual(state.pending, { type: 'test' });
   assert.match(render({ ...state, test: { ok: true, text: 'Proxy works' } }, 100, 30).join('\n'), /run test[\s\S]*✓ Proxy works/);
 });
@@ -610,7 +611,7 @@ test('the knowledge graph keeps known files only, shows calls and reaches the mo
   assert.match(callsOf(knowledge, 'db.js'), /is called by handler\(\) in api\.js/);
 
   const data = { ...graphData(), knowledge: readGraph({ nodes: [fn('a', 'src/a.ts', 'handler()'), fn('b', 'src/b.ts', 'query()')], links: [{ source: 'f', target: 'a', relation: 'contains' }, { source: 'g', target: 'b', relation: 'contains' }, { source: 'a', target: 'b', relation: 'calls' }] }, ['src/a.ts', 'src/b.ts']) };
-  const out = render(update(initialState(data), '4'), 130, 30).join('\n');
+  const out = render(update(initialState(data), '5'), 130, 30).join('\n');
   assert.match(out, /KNOWLEDGE[\s\S]*MOST CALLED/);
   assert.equal(await buildKnowledge(['a.js'], () => [], { bin: null }), null);
 });
@@ -792,7 +793,7 @@ test('the screens stay quick with many threats and findings', () => {
   const codeResults = Object.fromEntries(Array.from({ length: 500 }, (_, i) => [files[i], { summary: '', hash: 'x', findings: [finding(i)] }]));
   const threats = Array.from({ length: 300 }, (_, i) => ({ id: `D-${i}`, title: `Threat ${i}`, severity: 'high', stride: 'Tampering', description: 'd', files: [files[i]], actors: [], assets: [], preconditions: [], likelihood: 2, impact: 2 }));
   const data = { repo: 'big', files, codeResults, threats, findings: [], reviewed: {}, actors: [], assets: [], entries: [], exits: [], boundaries: [], readFile: () => ['x = 1'], artifacts: { list: () => [] } };
-  for (const tab of ['2', '3']) {
+  for (const tab of ['3', '4']) {
     const state = update(initialState(data), tab);
     // The best of five, so a busy machine does not fail the test.
     const best = Math.min(...Array.from({ length: 5 }, () => {
@@ -838,14 +839,14 @@ test('the overview rates the risk and draws the heat map', () => {
 });
 
 test('the overview scrolls when it does not fit', () => {
-  const tab = update(initialState(demo), '6');
+  const tab = update(initialState(demo), '7');
   const before = render(tab, 80, 24).join('\n');
   const after = render(update(update(tab, 'pagedown'), 'pagedown'), 80, 24).join('\n');
   assert.notEqual(before, after);
 });
 
 test('column lines can be dragged and keys resize the chosen column', () => {
-  const tab = update(initialState(demo), '2');
+  const tab = update(initialState(demo), '3');
   const [a, b, c] = columnsOf(tab, 140);
   const y = 20;
   assert.equal(dividerAt(tab, { x: a + 2, y }, 140, 40), 0);
@@ -859,7 +860,7 @@ test('column lines can be dragged and keys resize the chosen column', () => {
   assert.ok(columnsOf(dragDivider(tab, 1, -50, 140), 140).every((n) => n >= 20));
   assert.equal(columnsOf(sizeKey(tab, '>', 140), 140)[0], a + 4);
   assert.deepEqual(columnsOf(sizeKey(wide, '=', 140), 140), [a, b, c]);
-  for (const number of ['2', '3', '6']) {
+  for (const number of ['3', '4', '7']) {
     const shown = dragDivider(update(initialState(demo), number), 0, 60, 140);
     for (const line of render(shown, 140, 40)) assert.equal([...line].length, 140);
   }
@@ -867,7 +868,7 @@ test('column lines can be dragged and keys resize the chosen column', () => {
 
 test('clicking a file leaves the arrow keys on the files', () => {
   const data = { ...demo, files: ['a.py', 'b.py', 'c.py'], readFile: () => ['x = 1'], codeResults: {} };
-  const tab = update(initialState(data), '3');
+  const tab = update(initialState(data), '4');
   const screen = frame(tab, 140, 40).map((line) => line.map(([t]) => t).join(''));
   const y = screen.findIndex((line) => line.includes('b.py'));
   const clicked = click(tab, { x: screen[y].indexOf('b.py') + 1, y: y + 1 }, 140, 40);
@@ -882,8 +883,8 @@ test('clicking in a long list leaves the line under the pointer', () => {
   const threats = files.map((file, i) => ({ id: `D-${i}`, title: `Threat ${i}`, severity: 'high', stride: 'Tampering', description: 'd', files: [file], actors: [], assets: [], preconditions: [], likelihood: 2, impact: 2 }));
   const data = { ...demo, files, readFile: () => ['x = 1'], findings: [], threats, codeResults: Object.fromEntries(files.map((f, i) => [f, findings(i)])) };
   const lines = (state) => frame(state, 140, 40).map((line) => line.map(([t]) => t).join(''));
-  for (const [tab, name] of [['3', 'file05.py'], ['3', 'Bug 7'], ['2', 'Threat 8']]) {
-    let state = tab === '2' ? threatsTab(data) : update(initialState(data), tab);
+  for (const [tab, name] of [['4', 'file05.py'], ['4', 'Bug 7'], ['3', 'Threat 8']]) {
+    let state = tab === '3' ? threatsTab(data) : update(initialState(data), tab);
     for (let i = 0; i < 3; i++) lines(state);
     const y = lines(state).findIndex((line) => line.includes(name));
     const x = lines(state)[y].indexOf(name);
@@ -900,7 +901,7 @@ test('a list scrolls only when the choice would leave it', () => {
 });
 
 test('the DFD section draws the diagram, and its boxes can be clicked', () => {
-  const tab = update(initialState(demo), '2');
+  const tab = update(initialState(demo), '3');
   const dfd = { ...tab, tm: { ...tab.tm, section: 0 } };
   const text = frame(dfd, 160, 48).map((line) => line.map(([t]) => t).join(''));
   for (const name of ['EXTERNAL', 'PROCESSES', 'STORES', 'Customer', 'Order database', '▶', '┊']) assert.ok(text.some((line) => line.includes(name)), name);
@@ -937,7 +938,7 @@ test('long code lines are carried on, not cut off', () => {
 test('a markdown file opens formatted in the preview and in code review', () => {
   const doc = ['# Heading', '', '**bold** words'];
   const data = { ...demo, files: ['README.md'], readFile: () => doc, codeResults: {}, findings: [], artifacts: { list: () => ['report.md'], read: () => doc.join('\n') } };
-  for (const tab of ['3', '5']) {
+  for (const tab of ['4', '6']) {
     const text = frame(update(initialState(data), tab), 140, 40).map((line) => line.map(([t]) => t).join('')).join('\n');
     assert.match(text, /bold words/);
     assert.ok(!text.includes('**') && !text.includes('# Heading'), tab);
@@ -973,7 +974,7 @@ test('the model list is searched by typing, and a name can be typed in full', ()
   assert.deepEqual(pickerKey(picker, '', { name: 'escape' }), { close: true });
 
   // Enter on the model name opens the list only when there is a proxy to ask.
-  const tab = update(initialState(demo), '7');
+  const tab = update(initialState(demo), '8');
   const on = { ...tab, setting: 1, settings: { ...tab.settings, apiUrl: 'http://localhost:4000' } };
   assert.deepEqual(update(on, 'return').pending, { type: 'models' });
   assert.ok(update({ ...tab, setting: 1 }, 'return').edit);
@@ -993,7 +994,7 @@ test('the model list is searched loosely, best match first', () => {
   assert.deepEqual(search('zzz'), []);
   assert.deepEqual(search(''), ids);
   assert.equal(fuzzy('ab', 'ba'), null); // the order of the letters counts
-  const lines = frame({ ...update(initialState(demo), '7'), picker: { ids, filter: 'ds32', at: 1 } }, 120, 30).flat();
+  const lines = frame({ ...update(initialState(demo), '8'), picker: { ids, filter: 'ds32', at: 1 } }, 120, 30).flat();
   assert.ok(lines.some(([t, style]) => style === 'tealBold' && t === 'd'));
 });
 
@@ -1116,7 +1117,7 @@ test('a list of rows with different heights scrolls only when it must', () => {
 });
 
 test('every section of the threat model numbers its list', () => {
-  const tab = update(initialState(demo), '2');
+  const tab = update(initialState(demo), '3');
   for (let section = 0; section < 8; section++) {
     const text = frame({ ...tab, tm: { ...tab.tm, section } }, 160, 48).map((l) => l.map(([t]) => t).join(''));
     const left = text.map((l) => l.split('│')[1] ?? '');
@@ -1205,7 +1206,7 @@ test('each scan counts its own agents, and the diagram and queries are shared am
 test('the data flow diagram zooms, moves sideways and takes the full screen', () => {
   const press = (state, ...keys) => keys.reduce(update, state);
   const text = (state, w = 120, h = 40) => render(state, w, h).join('\n');
-  const start = press(initialState(demo), '2');
+  const start = press(initialState(demo), '3');
   assert.match(text(start), /zoom: fit[\s\S]*z {2}full screen/);
   const small = press(start, '-');
   assert.match(text(small), /zoom: small[\s\S]*\[ /);
@@ -1255,7 +1256,7 @@ test('the components are listed from source and configuration, stateless before 
 });
 
 test('the COMPONENTS section has sub-tabs for stateless and stateful', () => {
-  const state = update(update(initialState(demo), '2'), ']');
+  const state = update(update(initialState(demo), '3'), ']');
   const text = (s, w = 140) => render(s, w, 40).join('\n');
   assert.match(text(state), /All 5[\s\S]*Stateless 3[\s\S]*Stateful 2[\s\S]*1\. Invoice API/);
   assert.match(text(state), /DESCRIPTION[\s\S]*TECHNOLOGY/);
@@ -1409,7 +1410,7 @@ test('skills: yours are listed and read, and nothing outside a skill', () => {
 test('SETTINGS has sections to add, test and remove MCP servers and skills', () => {
   const integrations = { servers: [{ name: 'files', what: 'npx server' }], skills: [] };
   const screen = (state) => render(state, 120, 30).join('\n');
-  let state = { ...update(initialState(demo), '7'), integrations };
+  let state = { ...update(initialState(demo), '8'), integrations };
   assert.match(screen(state), /GENERAL.*MCP SERVERS 1.*SKILLS 0/);
   state = update(state, ']');
   assert.match(screen(state), /files[\s\S]*npx server[\s\S]*\+ add MCP server/);
@@ -1464,4 +1465,84 @@ test('chat suggests commands as you type "/"', () => {
   assert.deepEqual(press('return'), { send: '/skill pci-check check it' });
   type('hello /');
   assert.deepEqual(suggestions(chat), []);
+});
+
+test('TICKETS lists what you marked as real, tagged by where it belongs', () => {
+  const files = demoFiles();
+  const data = { ...demo, files: Object.keys(files).sort(), readFile: (f) => files[f], codeResults: {} };
+  assert.deepEqual(buildTickets(data), []);
+  // Marked on SECURE CODE REVIEW and on THREATS.
+  let state = update(update(initialState(data), '4'), 'a');
+  state = update(update(update(state, '3'), ']'), ']');
+  state = update({ ...state, tm: { ...state.tm, pos: state.tm.pos.map(() => 2) } }, 'a');
+  const tickets = buildTickets(state.data);
+  assert.deepEqual(tickets.map((t) => t.tags.join('+')).sort(), ['threat', 'threat+code']);
+  state = update(state, '2');
+  const screen = () => render(state, 130, 40).join('\n');
+  assert.match(screen(), /2 tickets[\s\S]*THREAT MODEL[\s\S]*CODE REVIEW[\s\S]*TK-/);
+  state = update(state, 's');
+  assert.deepEqual(buildTickets(state.data).map((t) => t.status), ['todo', 'doing']);
+  state = update(update(state, 'u'), 'u');
+  assert.deepEqual(buildTickets(state.data), []);
+  assert.match(screen(), /No tickets yet/);
+});
+
+test('tickets are numbered, complete, and their divider drags', () => {
+  const files = demoFiles();
+  const data = { ...demo, files: Object.keys(files).sort(), readFile: (f) => files[f], codeResults: {}, findings: [], threats: demo.threats.map((t) => ({ ...t, decision: 'accepted', why: 'No check.', rating: 'Easy.' })) };
+  let state = update(initialState(data), '2');
+  const screen = (s) => render(s, 130, 60).join('\n');
+  assert.match(screen(state), / 1\. ● [\s\S]* 2\. ● [\s\S]*/);
+  assert.match(screen(state), /TICKET 1 of 4[\s\S]*where to look, not proven[\s\S]*WHY IT IS POSSIBLE[\s\S]*LIKELIHOOD[\s\S]*DONE WHEN/);
+  const at = (s) => { const row = render(s, 130, 30).find((l) => l.includes('TICKET 1 of')); return row.indexOf('│', 2) + 1; };
+  const y = render(state, 130, 30).findIndex((l) => l.includes('TICKET 1 of')) + 1;
+  assert.equal(dividerAt(state, { x: at(state), y }, 130, 30), 0);
+  const moved = dragDivider(state, 0, 60, 130);
+  assert.equal(at(moved), 60);
+  assert.equal(at(sizeKey(moved, '>', 130)), 64);
+  for (const line of render(dragDivider(state, 0, 500, 130), 130, 30)) assert.equal(line.length, 130);
+  assert.deepEqual(sizesByTab(sizesByName(moved.sizes)), moved.sizes);
+  // Widths saved before this tab existed follow their tab.
+  assert.deepEqual(sizesByTab({ 1: [0.3, 0.3] }), { 2: [0.3, 0.3] });
+});
+
+test('a ticket can be edited, and the edits are saved with it', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ticket-'));
+  const files = demoFiles();
+  const data = { ...demo, files: Object.keys(files).sort(), readFile: (f) => files[f], codeResults: {}, threats: demo.threats.map((t, i) => (i ? t : { ...t, decision: 'accepted' })) };
+  let state = update(update(initialState(data), '2'), 'e');
+  const screen = () => render(state, 130, 50).join('\n');
+  assert.match(screen(), /EDIT TICKET[\s\S]*Title[\s\S]*Severity[\s\S]*Owner[\s\S]*Done when[\s\S]*Notes/);
+  const press = (name, ch = '', extra = {}) => {
+    const next = ticketFormKey(state.data, state.tickets, ch, { name, ...extra });
+    state = { ...state, data: next.data, tickets: next.view };
+  };
+  const type = (text) => { for (const ch of text) press(undefined, ch); };
+  press('u', '', { ctrl: true });
+  type('Invoices leak by ID');
+  press('down');
+  press('right'); // critical -> high
+  press('down');
+  press('right'); // to do -> in progress
+  press('down');
+  type('Asha');
+  press('s', '', { ctrl: true });
+  const [ticket] = buildTickets(state.data);
+  assert.deepEqual([ticket.title, ticket.severity, ticket.status, ticket.owner], ['Invoices leak by ID', 'high', 'doing', 'Asha']);
+  assert.match(screen(), /Invoices leak by ID[\s\S]*Owner +Asha/);
+  // The threat itself is as the scan wrote it, and only what changed is kept.
+  assert.equal(state.data.threats[0].title, demo.threats[0].title);
+  assert.deepEqual(Object.keys(state.data.threats[0].ticket).sort(), ['owner', 'severity', 'title']);
+  // Esc keeps nothing.
+  state = update(state, 'e');
+  type('zzz');
+  press('escape');
+  assert.equal(buildTickets(state.data)[0].title, 'Invoices leak by ID');
+  const opened = openScreenData(root, { needModel: false });
+  opened.persistModel(state.data);
+  opened.persist(state.data);
+  const again = openScreenData(root, { needModel: false }).data;
+  assert.equal(buildTickets(again)[0].owner, 'Asha');
+  for (const w of [40, 100]) for (const line of render(update(state, 'e'), w, 24)) assert.equal(line.length, w);
+  fs.rmSync(root, { recursive: true });
 });

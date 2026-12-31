@@ -70,6 +70,20 @@ This installs the latest version. In a git checkout it runs `git pull` instead, 
 
 Several agents work at the same time. To change the number, set **Scan agents** in SETTINGS.
 
+## Tickets
+
+**TICKETS** lists every issue that you marked as real. Press `a` on it in **SECURE CODE REVIEW**, or on a threat in **THREAT MODEL**. Each ticket has the tag **THREAT MODEL**, **CODE REVIEW** or both.
+
+![Tickets](assets/21-tickets.png)
+
+| Key | Action |
+| --- | --- |
+| `e` | Edit the ticket: title, severity, status, owner, description, fix, done when and notes. `Ctrl+S` saves and `Esc` cancels. A rescan keeps your edits. |
+| `s` | Change the status: to do, in progress, done, risk kept. |
+| `u` | Remove the mark. The issue leaves the list. |
+| `f` | It was a false alarm. |
+| `o` | Open the code. |
+
 ## Threat model
 
 minutes applies STRIDE to each process in the data flow diagram.

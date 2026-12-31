@@ -81,10 +81,11 @@ export async function designThreats({ ask, files, current, apply, knowledge, bri
   // Threats from earlier scans go, unless an answer was unreadable or you have acted on one.
   if (!failed) {
     const acted = new Set(data.findings.filter((f) => f.decision || (f.fixStatus ?? 'todo') !== 'todo').map((f) => f.threatId));
-    data = { ...data, threats: data.threats.filter((t) => !t.id.startsWith('D-') || made.has(t.id) || acted.has(t.id)) };
+    data = { ...data, threats: data.threats.filter((t) => !t.id.startsWith('D-') || made.has(t.id) || acted.has(t.id) || t.decision) };
   }
   for (const [id, { threat, actor, asset }] of made) {
-    data = { ...data, threats: [...data.threats.filter((t) => t.id !== id), threat], actors: include(data.actors, actor), assets: include(data.assets, asset), reviewed: { ...data.reviewed, [id]: 'Written from the data flow diagram.' } };
+    const { decision, fixStatus, ticket } = data.threats.find((t) => t.id === id) ?? {};
+    data = { ...data, threats: [...data.threats.filter((t) => t.id !== id), { ...threat, ...(decision && { decision }), ...(fixStatus && { fixStatus }), ...(ticket && { ticket }) }], actors: include(data.actors, actor), assets: include(data.assets, asset), reviewed: { ...data.reviewed, [id]: 'Written from the data flow diagram.' } };
   }
   apply(data);
   onEvent({ type: 'step', text: `Threats from the data flow diagram: ${made.size}.${refused ? ` ${refused} dropped for not fitting the threat grammar.` : ''}` });

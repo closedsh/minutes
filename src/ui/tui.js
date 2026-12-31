@@ -1,6 +1,6 @@
 import { usage } from '../model/model.js';
 import readline from 'node:readline';
-import { initialState, update, render, redraw, click, selectedFinding, editKey, selectedText, PREFS, dividerAt, dragDivider, sizeKey, CHAT, CODE, THREATS, GRAPHS } from './view.js';
+import { TICKETS, sizesByName, sizesByTab, initialState, update, render, redraw, click, selectedFinding, editKey, selectedText, PREFS, dividerAt, dragDivider, sizeKey, CHAT, CODE, THREATS, GRAPHS } from './view.js';
 import { formKey, threatFor } from './threat-model.js';
 import { mergeReview } from '../scan/merge.js';
 import { remediationPlan } from './artifacts.js';
@@ -17,6 +17,7 @@ import { INSTALL } from '../analysis/knowledge.js';
 import { codeqlSummary } from '../analysis/codeql.js';
 import { writeReports } from './artifacts.js';
 import { newCodeReview } from './code-review.js';
+import { newTickets, ticketFormKey } from './tickets.js';
 import { newGraphs } from './graph-view.js';
 import { createMouse, MOUSE_ON, MOUSE_OFF } from './mouse.js';
 import { copyText } from './clipboard.js';
@@ -30,7 +31,7 @@ export function runTui(data, { mcp, onChange = () => {}, onCodeChange = () => {}
   const settings = loadSettings();
   if (model) Object.assign(settings, { model, customModel: '' });
   if (session) settings.session = session.slice(0, 30);
-  let state = { ...initialState(data), settings, sizes: loadColumns() };
+  let state = { ...initialState(data), settings, sizes: sizesByTab(loadColumns()) };
   let dragging = null; // the column line held by the mouse
   const nameOf = (prefs) => modelName?.(prefs) ?? modelOf(prefs);
   if (chat) state.model = nameOf(settings);
@@ -179,7 +180,7 @@ export function runTui(data, { mcp, onChange = () => {}, onCodeChange = () => {}
       await new Promise((r) => setImmediate(r));
       try {
         const files = scanner.files();
-        state = { ...state, data: { ...state.data, files }, code: newCodeReview(), graphs: newGraphs() };
+        state = { ...state, data: { ...state.data, files }, code: newCodeReview(), graphs: newGraphs(), tickets: newTickets() };
         // Progress: a lane of work for each part of the scan, each with its own agents.
         const progress = { steps: STEPS.length, prompts: 0, tokens: 0, started: Date.now(), limit: scanner.agents(prefs), found: {}, lanes: {} };
         for (const id of ['design', 'components', 'threats', 'review', ...(prefs.codeql ? ['codeql'] : [])]) progress.lanes[id] = { state: 'waiting', pass: '', doing: '', n: 0, total: 0, agents: {} };
@@ -222,6 +223,7 @@ export function runTui(data, { mcp, onChange = () => {}, onCodeChange = () => {}
             if (e.type === 'step') log(e.text, 'tool');
           },
         });
+        if (stats.files) log('Mark real issues with a in SECURE CODE REVIEW or THREATS. They are listed in TICKETS.');
         log(stats.files ? `Scan finished. CodeQL alerts: ${stats.alerts}. AI review: ${stats.review.proposed} raised; validation confirmed ${stats.review.confirmed}, left ${stats.review.unproven} unproven, rejected ${stats.review.rejected}. Threats: ${stats.threats}.${stats.left ? ` ${stats.left} file(s) wait for the next scan.` : ''}` : 'No source files to scan.');
         if (!stats.analysed.length) log('CodeQL did not run, so the review is the model’s alone. Turn it on in SETTINGS and check it is installed.', 'error');
         if (scanner.memory) {
@@ -278,7 +280,7 @@ export function runTui(data, { mcp, onChange = () => {}, onCodeChange = () => {}
     const keep = (data) => {
       if (data === state.data) return;
       const changed = (...keys) => keys.some((k) => data[k] !== state.data[k]);
-      if (changed('findings', 'codeResults')) unsaved.add('memory');
+      if (changed('findings', 'codeResults')) unsaved.add('memory'); // decisions are remembered
       if (changed('findings', 'reviewed')) unsaved.add('findings');
       if (changed('codeResults')) unsaved.add('code');
       if (changed('hld', 'dfd', 'boundaries', 'entries', 'exits', 'threats', 'actors', 'assets')) unsaved.add('model');
@@ -477,7 +479,7 @@ export function runTui(data, { mcp, onChange = () => {}, onCodeChange = () => {}
           state = dragDivider(state, dragging, report.select.to.x, stdout.columns);
           if (report.done) {
             dragging = null;
-            saveColumns(state.sizes);
+            saveColumns(sizesByName(state.sizes));
           }
           return draw();
         }
@@ -518,6 +520,13 @@ export function runTui(data, { mcp, onChange = () => {}, onCodeChange = () => {}
           if (action) integrate(action);
           return pref.form?.pasting ? undefined : draw();
         }
+        if (state.tab === TICKETS && state.tickets.form && !report?.click) {
+          if (report) return;
+          const { data, view } = ticketFormKey(state.data, state.tickets, ch, key);
+          keep(data);
+          state = { ...state, data, tickets: view };
+          return view.form?.pasting ? undefined : draw();
+        }
         if (state.tab === THREATS && state.tm.form) {
           if (report) return;
           const { data, model } = formKey(state.data, state.tm, ch, key);
@@ -533,7 +542,7 @@ export function runTui(data, { mcp, onChange = () => {}, onCodeChange = () => {}
         if (!report && ch === 'q') return close();
         if (!report && ['<', '>', '='].includes(ch)) {
           state = sizeKey(state, ch, stdout.columns);
-          saveColumns(state.sizes);
+          saveColumns(sizesByName(state.sizes));
           return draw();
         }
         if (scanner && !report && key.name === 'r' && (state.tab === CODE || state.tab === THREATS)) return startScan(true);

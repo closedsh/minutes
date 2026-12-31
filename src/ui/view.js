@@ -11,12 +11,13 @@ import { SETTINGS, DEFAULTS, show, checkValue } from '../project/settings.js';
 import { overviewColumns } from './overview.js';
 import { pickerLines } from './model-picker.js';
 import { clean } from './text.js';
+import { newTickets, ticketKey, ticketLines } from './tickets.js';
 import { newPref, prefKey, prefBar, prefLines, prefHints, setPrefSection, GENERAL } from './integrations.js';
 
-export const TABS = ['CHAT', 'THREAT MODEL', 'SECURE CODE REVIEW', 'GRAPHS', 'ARTIFACTS', 'OVERVIEW', 'SETTINGS', 'HELP'];
-export const [CHAT, THREATS, CODE, GRAPHS, ARTIFACTS, OVERVIEW, PREFS, HELP] = TABS.keys();
-const SHORT_TABS = ['CHAT', 'THREAT', 'CODE', 'GRAPH', 'FILES', 'STATS', 'SET', 'HELP'];
-const TINY_TABS = ['CHAT', 'THR', 'CODE', 'GRF', 'ART', 'STAT', 'SET', '?'];
+export const TABS = ['CHAT', 'TICKETS', 'THREAT MODEL', 'SECURE CODE REVIEW', 'GRAPHS', 'ARTIFACTS', 'OVERVIEW', 'SETTINGS', 'HELP'];
+export const [CHAT, TICKETS, THREATS, CODE, GRAPHS, ARTIFACTS, OVERVIEW, PREFS, HELP] = TABS.keys();
+const SHORT_TABS = ['CHAT', 'TICKET', 'THREAT', 'CODE', 'GRAPH', 'FILES', 'STATS', 'SET', 'HELP'];
+const TINY_TABS = ['CHAT', 'TKT', 'THR', 'CODE', 'GRF', 'ART', 'STAT', 'SET', '?'];
 // Tabs that keep their own column focus, and where.
 const PANEL = { [THREATS]: 'tm', [CODE]: 'code', [GRAPHS]: 'graphs', [ARTIFACTS]: 'art' };
 
@@ -48,7 +49,7 @@ export function rows({ threats, findings, reviewed }) {
 }
 
 export function initialState(data) {
-  return { data, tab: CHAT, column: 0, pending: null, chat: newChat(), settings: { ...DEFAULTS }, setting: 0, edit: null, model: 'demo, no model connected', tick: 0, code: newCodeReview(), graphs: newGraphs(), art: newArtifacts(), sizes: {}, last: THREATS, tm: newModel(), pref: newPref(), integrations: { servers: [], skills: [] } };
+  return { data, tab: CHAT, column: 0, pending: null, chat: newChat(), settings: { ...DEFAULTS }, setting: 0, edit: null, model: 'demo, no model connected', tick: 0, code: newCodeReview(), graphs: newGraphs(), art: newArtifacts(), sizes: {}, last: THREATS, tm: newModel(), pref: newPref(), tickets: newTickets(), integrations: { servers: [], skills: [] } };
 }
 
 // Moves a choice to its next or previous value, or starts typing into a text setting.
@@ -106,6 +107,10 @@ export function update(state, key) {
     const by = delta || (key === 'pageup' ? -10 : key === 'pagedown' ? 10 : 0);
     return by ? { ...state, scroll: Math.max(0, (state.scroll ?? 0) + by) } : state;
   }
+  if (state.tab === TICKETS) {
+    const { data, view, open } = ticketKey(state.data, state.tickets, key);
+    return open ? openCode({ ...state, data, tickets: view }, open) : { ...state, data, tickets: view };
+  }
   if (state.tab === CODE) return { ...state, ...codeKey(state.data, state.code, key) };
   if (state.tab === GRAPHS) return { ...state, graphs: graphKey(state.data, state.graphs, key) };
   if (state.tab === ARTIFACTS) return { ...state, art: artifactKey(state.data, state.art, key, state.chat.log) };
@@ -131,7 +136,8 @@ export function update(state, key) {
 const heading = (text, style = 'tealBold') => [[text, style]];
 const para = (text, w, style = '') => wrap(text, w).map((t) => [[t, style]]);
 
-const KEYS = [['click', 'open a tab, or pick a threat, file or finding'], ['Shift+Tab', 'next tab, from anywhere'], ['1 to 8', 'jump to a tab, outside Chat'],
+const KEYS = [['click', 'open a tab, or pick a threat, file or finding'], ['Shift+Tab', 'next tab, from anywhere'], ['1 to 9', 'jump to a tab, outside Chat'],
+  ['TICKETS', 'e edit, s status, u reopen, f false alarm, o open code'], ['THREATS', 'a real (makes a ticket), f false alarm, u undo'],
   ['Tab ← →', 'switch column'], ['< > =', 'narrow, widen or reset the column, or drag the line'], ['j k ↑ ↓', 'move or scroll the column'], ['wheel', 'move or scroll the column'],
   ['THREAT MODEL', '[ ] section, Enter follow, o open code, ⌫ back, e edit, n new, PgUp PgDn scroll'], ['', 's fix status, p copy fix, r review threat, x export plan'], ['DFD', '+ - zoom, h l move sideways, z full screen'], ['COMPONENTS', 'v or click: all, stateless, stateful'],
   ['r', 'review the chosen file (SECURE CODE REVIEW), PgUp PgDn scroll code'], ['a', 'accept the finding'], ['f', 'mark as false positive'], ['u', 'undo your decision'],
@@ -141,6 +147,7 @@ const KEYS = [['click', 'open a tab, or pick a threat, file or finding'], ['Shif
 
 const HINTS = [
   [['Enter', 'send'], ['Shift+Tab', 'next tab'], ['/help', 'commands'], ['↑↓', 'scroll'], ['Esc', 'stop or leave'], ['Ctrl+C', 'quit']],
+  [['j/k', 'move'], ['e', 'edit'], ['s', 'status'], ['u', 'reopen'], ['f', 'false alarm'], ['o', 'code'], ['space', 'more'], ['q', 'quit']],
   null,
   [['r', 'review'], ['⇧Tab', 'tabs'], ['Tab', 'column'], ['j/k', 'move'], ['a', 'accept'], ['f', 'false+'], ['q', 'quit']],
   [['j/k', 'move'], ['d', 'depth'], ['e', 'export file'], ['w', 'export all'], ['r', 'rebuild'], ['⇧Tab', 'tabs'], ['q', 'quit']],
@@ -199,7 +206,7 @@ function threatHints(state) {
   if (state.tm.form) return [['Enter', 'next / save'], ['↑↓', 'field'], ['Ctrl+S', 'save'], ['Esc', 'cancel']];
   const own = [[], [['v', 'stateless/stateful']], [], [], [], [['e', 'edit'], ['n', 'new']], [['e', 'edit'], ['n', 'new']],
     [['s', 'status'], ['p', 'copy'], ['r', state.local ? 'rescan' : 'review'], ['x', 'plan']]][state.tm.section];
-  if (state.tm.section === 2) return [['[ ]', 'section'], ['j/k', 'move'], ['Tab', 'column'], ['o', 'code'], ['r', state.local ? 'rescan' : 'review'], ['⌫', 'back']];
+  if (state.tm.section === 2) return [['[ ]', 'section'], ['j/k', 'move'], ['a', 'real'], ['f', 'false alarm'], ['Tab', 'column'], ['o', 'code'], ['r', state.local ? 'rescan' : 'review'], ['⌫', 'back']];
   return [['[ ]', 'section'], ['j/k', 'move'], ['o', 'code'], ['Tab', 'column'], ['Enter', 'follow'], ['⌫', 'back'], ...own];
 }
 
@@ -235,22 +242,31 @@ function setColumn(state, side, width, cols) {
 
 // The divider at a cell, if there is one there: 0 after the first column, 1 before the last.
 export function dividerAt(state, { x, y }, cols, rowCount) {
-  if (cols < NARROW || rowCount < MIN_ROWS || !columnTabs.includes(state.tab)) return null;
+  if (cols < NARROW || rowCount < MIN_ROWS || ![...columnTabs, TICKETS].includes(state.tab)) return null;
   let right = 0;
   return frame(state, cols, rowCount)[y - 1]?.find(([t]) => (right += width(t)) >= x)?.[2]?.divider ?? null;
 }
 
 // The state with a divider dragged to the screen column x.
-export const dragDivider = (state, divider, x, cols) => setColumn(state, divider, divider ? cols - x - 1 : x - 2, cols);
+export const dragDivider = (state, divider, x, cols) => (state.tab === TICKETS ? setList(state, x - 4, cols) : setColumn(state, divider, divider ? cols - x - 1 : x - 2, cols));
+
+// TICKETS has one divider: the list beside the ticket.
+const setList = (state, size, cols) => ({ ...state, sizes: { ...state.sizes, [TICKETS]: [within(size, MIN_COLUMN, cols - 49) / (cols - 4), null] } });
+const listNow = (state, cols) => (state.sizes[TICKETS] ? Math.round(state.sizes[TICKETS][0] * (cols - 4)) : Math.floor((cols - 4) * 0.33));
+
+// Saved by name, so a new tab does not hand one tab's widths to another. Older files used the tab's number.
+export const sizesByName = (sizes) => Object.fromEntries(Object.entries(sizes).map(([tab, size]) => [TABS[tab], size]));
+export const sizesByTab = (saved) => Object.fromEntries(Object.entries(saved).map(([name, size]) => [/^\d+$/.test(name) ? Number(name) + (Number(name) ? 1 : 0) : TABS.indexOf(name), size]).filter(([tab]) => tab >= 0));
 
 // < and > make the chosen column narrower or wider, = puts the usual widths back.
 export function sizeKey(state, ch, cols) {
-  if (cols < NARROW || !columnTabs.includes(state.tab)) return state;
+  if (cols < NARROW || ![...columnTabs, TICKETS].includes(state.tab)) return state;
   if (ch === '=') {
     const { [state.tab]: _, ...sizes } = state.sizes;
     return { ...state, sizes };
   }
   const by = ch === '>' ? 4 : -4;
+  if (state.tab === TICKETS) return setList(state, listNow(state, cols) + by, cols);
   const now = columnsOf(state, cols);
   const column = state.tab === CODE ? visualColumn(state.code.column) : PANEL[state.tab] ? state[PANEL[state.tab]].column : 0;
   // The middle column grows by taking from the last one.
@@ -266,9 +282,9 @@ export function frame(state, cols, rowCount) {
   const three = narrow ? [w, w, w] : columnsOf({ ...state, tab: state.tab === ARTIFACTS ? THREATS : state.tab }, cols);
   const column = state.tab === CODE ? visualColumn(state.code.column) : PANEL[state.tab] ? state[PANEL[state.tab]].column : state.column;
   const big = state.tab === THREATS && isWide(state.tm); // the diagram alone on the screen
-  const shown = big ? [1] : [CHAT, PREFS, HELP].includes(state.tab) ? [0] : narrow ? [state.tab === OVERVIEW ? 0 : column] : [0, 1, 2];
+  const shown = big ? [1] : [CHAT, TICKETS, PREFS, HELP].includes(state.tab) ? [0] : narrow ? [state.tab === OVERVIEW ? 0 : column] : [0, 1, 2];
   if (state.tab === ARTIFACTS && !narrow) shown.pop();
-  const widths = big || [CHAT, PREFS, HELP].includes(state.tab) ? [w] : state.tab === ARTIFACTS && !narrow ? columnsOf(state, cols) : shown.map((c) => three[c]);
+  const widths = big || [CHAT, TICKETS, PREFS, HELP].includes(state.tab) ? [w] : state.tab === ARTIFACTS && !narrow ? columnsOf(state, cols) : shown.map((c) => three[c]);
 
   // SETTINGS has its own row of sections under the tabs.
   const sections = state.tab === PREFS ? prefBar(state.pref, state.integrations) : null;
@@ -286,6 +302,8 @@ export function frame(state, cols, rowCount) {
     blocks = shown.map((c) => code.blocks[c]);
   } else if (state.tab === CHAT) {
     blocks = [chatLines(state.chat, w - 1, height, state)];
+  } else if (state.tab === TICKETS) {
+    blocks = [ticketLines(state.data, state.tickets, w - 2, height, state.sizes?.[TICKETS] && Math.round(state.sizes[TICKETS][0] * (cols - 4)))];
   } else if (state.tab === PREFS && state.picker) {
     blocks = [pickerLines(state.picker, state.settings.customModel, w - 2, height)];
   } else if (state.tab === PREFS) {
@@ -344,7 +362,7 @@ export function frame(state, cols, rowCount) {
     out.push([bar, ...shown.flatMap((_, c) => [...fit([[' ', ''], ...(blocks[c][i] ?? [])], widths[c]), after(c)])]);
   }
   out.push(rule('├', '┴', '┤'),
-    full(spread((state.flash ? [['✓', state.flash]] : state.picker ? [['↑↓', 'move'], ['Enter', 'choose'], ['Esc', 'cancel']] : state.edit ? [['Enter', 'save'], ['Esc', 'cancel'], ['Ctrl+U', 'clear']] : state.tab === THREATS ? threatHints(state) : state.tab === PREFS && state.pref.section !== GENERAL ? prefHints(state.pref) : state.local && state.tab === CODE ? [['r', 'rescan'], ...HINTS[CODE].slice(1)] : HINTS[state.tab])
+    full(spread((state.flash ? [['✓', state.flash]] : state.picker ? [['↑↓', 'move'], ['Enter', 'choose'], ['Esc', 'cancel']] : state.edit ? [['Enter', 'save'], ['Esc', 'cancel'], ['Ctrl+U', 'clear']] : state.tab === TICKETS && state.tickets.form ? [['Enter', 'next / save'], ['↑↓', 'field'], ['← →', 'choose'], ['Ctrl+S', 'save'], ['Esc', 'cancel']] : state.tab === THREATS ? threatHints(state) : state.tab === PREFS && state.pref.section !== GENERAL ? prefHints(state.pref) : state.local && state.tab === CODE ? [['r', 'rescan'], ...HINTS[CODE].slice(1)] : HINTS[state.tab])
       .reduce((kept, [k, d]) => (kept.room >= width(k) + width(d) + 3 ? { room: kept.room - width(k) - width(d) - 3, spans: [...kept.spans, [` ${k}`, 'tealBold'], [` ${d} `, 'dim']] } : { ...kept, room: 0 }), { room: w - width(state.settings.session) - (state.usage ? 30 : 4), spans: [] }).spans, [...(state.usage ? [[` ctx ${short(state.usage.context)}${state.usage.window ? `/${short(state.usage.window)}` : ''} · ${short(state.usage.tokens)} tokens `, 'dim']] : []), [` ◈ ${state.settings.session} `, 'purple']], w)),
     [['╰' + '─'.repeat(w) + '╯', 'frame']]);
   return out;
@@ -391,6 +409,9 @@ export function click(state, { x, y }, cols, rowCount) {
   if (state.edit) state = { ...state, edit: null };
   if (state.tm.form) return state;
   if ('tab' in target) return go(state, target.tab);
+  if ('ticket' in target) return { ...state, tickets: { ...state.tickets, ticket: target.ticket, scroll: 0, form: null } };
+  if ('edit' in target) return update(state, 'e');
+  if ('field' in target) return { ...state, tickets: { ...state.tickets, form: { ...state.tickets.form, at: target.field } } };
   if ('pref' in target) return { ...state, edit: null, picker: null, pref: setPrefSection(state.pref, target.pref) };
   if ('prefRow' in target) {
     const picked = { ...state, pref: { ...state.pref, row: target.prefRow, confirm: null, note: null } };

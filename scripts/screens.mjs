@@ -1,5 +1,5 @@
 // Draws every screen of the app with made-up sample data, as ANSI text, for screenshots.py to turn into PNGs.
-import { initialState, update, render, CHAT, CODE, THREATS, GRAPHS } from '../src/ui/view.js';
+import { initialState, update, render, CHAT, TICKETS, CODE, THREATS, GRAPHS, ARTIFACTS, OVERVIEW, PREFS, HELP } from '../src/ui/view.js';
 import { demo, demoFiles } from '../src/ui/demo.js';
 import { threatReport, codeReport, dfdReport, sarif, remediationPlan } from '../src/ui/artifacts.js';
 import { statement } from '../src/scan/statement.js';
@@ -115,6 +115,13 @@ const scanning = start(CHAT, {
 });
 
 const graphs = press(start(GRAPHS), 'j', 'j');
+// Two issues marked as real, one from each side.
+function ticketsScreen() {
+  const state = start(TICKETS);
+  const findings = state.data.findings.map((f, i) => (i === 0 ? { ...f, decision: 'accepted', fixStatus: 'doing' } : f));
+  const threats = state.data.threats.map((t, i) => (i < 2 ? { ...t, decision: 'accepted' } : t));
+  return { ...state, data: { ...state.data, findings, threats } };
+}
 const screens = {
   '01-welcome': start(CHAT),
   '02-chat': talk,
@@ -131,10 +138,11 @@ const screens = {
   '11-graph-calls': graphs,
   '12-graph-imports': press(graphs, 'v'),
   '13-graph-data-flow': press(graphs, 'v', 'v'),
-  '14-artifacts': start(4),
-  '15-overview': start(5),
-  '16-settings': start(6, { setting: 1 }),
-  '17-help': start(7),
-  '20-mcp-servers': start(6, { pref: { section: 1, row: 0, form: null, confirm: null, note: null, status: { files: { ok: true, text: '✓ 3 tool(s): read_file, list_directory, search_files' } } }, integrations: { servers: [{ name: 'files', what: 'npx -y @modelcontextprotocol/server-filesystem ./docs' }, { name: 'tickets', what: 'https://mcp.example.com/mcp' }], skills: [{ name: 'pci-check', description: 'Check how card data is handled.' }] } }),
+  '14-artifacts': start(ARTIFACTS),
+  '15-overview': start(OVERVIEW),
+  '16-settings': start(PREFS, { setting: 1 }),
+  '17-help': start(HELP),
+  '21-tickets': ticketsScreen(),
+  '20-mcp-servers': start(PREFS, { pref: { section: 1, row: 0, form: null, confirm: null, note: null, status: { files: { ok: true, text: '✓ 3 tool(s): read_file, list_directory, search_files' } } }, integrations: { servers: [{ name: 'files', what: 'npx -y @modelcontextprotocol/server-filesystem ./docs' }, { name: 'tickets', what: 'https://mcp.example.com/mcp' }], skills: [{ name: 'pci-check', description: 'Check how card data is handled.' }] } }),
 };
 process.stdout.write(JSON.stringify({ cols: COLS, rows: ROWS, screens: Object.fromEntries(Object.entries(screens).map(([name, state]) => [name, render(state, COLS, ROWS, { color: true })])) }));

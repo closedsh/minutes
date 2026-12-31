@@ -311,6 +311,11 @@ export function modelKey(data, m, key) {
     return { data, model: m, action: { type: 'open', file: code.id, title: chosen?.title ?? code.title } };
   }
   if (key === 'x') return { data, model: m, action: { type: 'export' } };
+  // A threat marked as real becomes a ticket.
+  if (ref?.type === 'threat' && ['a', 'f', 'u'].includes(key)) {
+    const decision = { a: 'accepted', f: 'false_positive', u: null }[key];
+    return { data: { ...data, threats: data.threats.map((t) => (t.id === ref.id ? { ...t, decision } : t)) }, model: m };
+  }
   const finding = findingFor(data, m);
   if (!finding) return to(m);
   if (['a', 'f', 'u'].includes(key) && (m.section === THREAT_SECTION || m.section === FIX_SECTION)) {
@@ -408,7 +413,7 @@ function detail(data, ref, w, view) {
   const badge = (severity, text) => out.push([[` ${SHORT[severity]} `, `${severity}Bar`], [` ${text}`, 'purple']]);
 
   if (ref.type === 'threat') {
-    badge(item.severity, `${item.stride} · ${item.id}${item.id.startsWith('M-') ? ' · by model' : item.id.startsWith('D-') ? ' · from data flow' : item.id.startsWith('C-') ? ' · added from chat' : ''}`);
+    badge(item.severity, `${item.stride} · ${item.id}${item.id.startsWith('M-') ? ' · by model' : item.id.startsWith('D-') ? ' · from data flow' : item.id.startsWith('C-') ? ' · added from chat' : ''}${item.decision === 'false_positive' ? ' · false alarm' : item.decision === 'accepted' ? ' · real, in TICKETS' : ''}`);
     // The threat is its statement; the short title only names it in the list.
     out.push([]);
     statementLines(item.description, w, out);
