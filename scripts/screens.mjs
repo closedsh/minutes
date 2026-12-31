@@ -44,7 +44,7 @@ const dfd = {
 const threat = (id, flow, stride, severity, title, file, actor, asset, parts, mitigation) => ({
   id, stride, severity, title, files: [file], actors: [actor], assets: [asset], likelihood: { critical: 4, high: 3, medium: 2 }[severity] ?? 1, impact: severity === 'critical' ? 4 : 3,
   preconditions: [parts.prerequisites], mitigation, flow: flowLine(flows[flow]),
-  why: `The flow carries ${flows[flow][2]} into ${flows[flow][1]}, and the design shows no check of it.`, rating: `${severity === 'critical' ? 'Any signed-in user can do it, and it exposes other customers.' : 'It needs some knowledge of the app, and the harm is limited.'}`,
+  why: `The flow carries ${flows[flow].data} into ${flows[flow].to}, and the design shows no check of it.`, rating: `${severity === 'critical' ? 'Any signed-in user can do it, and it exposes other customers.' : 'It needs some knowledge of the app, and the harm is limited.'}`,
   description: statement({ ...parts, stride, source: demo.actors.find((a) => a.id === actor).name, asset: demo.assets.find((a) => a.id === asset).name }),
 });
 const threats = [
@@ -135,5 +135,6 @@ const screens = {
   '15-overview': start(5),
   '16-settings': start(6, { setting: 1 }),
   '17-help': start(7),
+  '20-mcp-servers': start(6, { pref: { section: 1, row: 0, form: null, confirm: null, note: null, status: { files: { ok: true, text: '✓ 3 tool(s): read_file, list_directory, search_files' } } }, integrations: { servers: [{ name: 'files', what: 'npx -y @modelcontextprotocol/server-filesystem ./docs' }, { name: 'tickets', what: 'https://mcp.example.com/mcp' }], skills: [{ name: 'pci-check', description: 'Check how card data is handled.' }] } }),
 };
 process.stdout.write(JSON.stringify({ cols: COLS, rows: ROWS, screens: Object.fromEntries(Object.entries(screens).map(([name, state]) => [name, render(state, COLS, ROWS, { color: true })])) }));

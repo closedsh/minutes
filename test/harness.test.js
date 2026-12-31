@@ -27,6 +27,12 @@ import { inView, paint } from '../src/ui/text.js';
 import { dividerAt, dragDivider, sizeKey, columnsOf, redraw, render, update, initialState, click, frame, selectedText } from '../src/ui/view.js';
 import { createMouse } from '../src/ui/mouse.js';
 import { redact } from '../src/shared/redact.js';
+import { addThreat } from '../src/model/add-threat.js';
+import { designThreats } from '../src/scan/threats.js';
+import { createMcp } from '../src/model/mcp.js';
+import { mcpCommand, skillsCommand, words } from '../src/model/extensions.js';
+import { listSkills, readSkill, skillFiles } from '../src/model/skills.js';
+import { prefFormKey } from '../src/ui/integrations.js';
 import http from 'node:http';
 import { SETTINGS, DEFAULTS } from '../src/project/settings.js';
 import { ask as askModel, testConnection, agentsOf } from '../src/model/model.js';
@@ -59,7 +65,7 @@ import { StoredModel } from '../src/project/schema.js';
 import { remediationPlan } from '../src/ui/artifacts.js';
 import { model, review } from '../src/model/commands.js';
 import { createChat } from '../src/model/chat.js';
-import { newChat, chatKey, chatEvent } from '../src/ui/chat-view.js';
+import { newChat, chatKey, chatEvent, chatLines, suggestions } from '../src/ui/chat-view.js';
 import { openScreenData } from '../src/project/screen.js';
 
 process.env.XDG_CONFIG_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'harness-config-')); // never touch real settings
@@ -1260,4 +1266,202 @@ test('the COMPONENTS section has sub-tabs for stateless and stateful', () => {
   const y = lines.findIndex((l) => l.includes('Stateful 2'));
   assert.equal(click(state, { x: lines[y].indexOf('Stateful 2') + 1, y: y + 1 }, 140, 40).tm.kind, 2);
   for (const s of [state, stateful]) for (const [w, h] of [[140, 40], [80, 24], [40, 14]]) for (const line of render(s, w, h)) assert.equal([...line].length, w);
+});
+
+test('chat adds a threat and its finding only when you ask, and they stay', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'add-'));
+  fs.writeFileSync(path.join(root, 'app.py'), 'import db\ndb.run("select " + q)\n');
+  const args = { title: 'SQL injection in search', stride: 'tampering', severity: 'high', source: 'Outside user', prerequisites: 'with access to the search box', action: 'send SQL in the search text', impact: 'leaked order records', goal: 'integrity', asset: 'Order data', mitigation: 'Bind the value.', file: 'app.py', line: 2 };
+  const sent = [];
+  const server = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => (body += c));
+    req.on('end', () => {
+      sent.push(JSON.parse(body));
+      const delta = sent.length % 2 ? { tool_calls: [{ index: 0, id: 'c1', function: { name: 'add_threat', arguments: JSON.stringify(args) } }] } : { content: 'Done.' };
+      res.end(`data: ${JSON.stringify({ choices: [{ delta }] })}\n\ndata: [DONE]\n\n`);
+    });
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const prefs = { apiUrl: `http://127.0.0.1:${server.address().port}`, customModel: 'm', steps: 5 };
+  const opened = openScreenData(root, { needModel: false });
+  let data = opened.data;
+  const chat = createModelChat({ repo: opened.repo, getData: () => data });
+  const onEvent = (e) => { if (e.type === 'data') data = e.change(data); };
+
+  // A question that does not ask: the tool is not offered, and a call to it is refused.
+  await chat.send('what does app.py do?', onEvent, undefined, prefs);
+  assert.ok(!sent[0].tools.some((t) => t.function.name === 'add_threat'));
+  assert.match(sent[1].messages.at(-1).content, /no tool/);
+  assert.equal(data.threats.length, 0);
+
+  await chat.send('add this threat', onEvent, undefined, prefs);
+  server.close();
+  assert.ok(sent[2].tools.some((t) => t.function.name === 'add_threat'));
+  const [threat] = data.threats;
+  assert.match(threat.id, /^C-/);
+  assert.equal(threat.description, 'An outside user with access to the search box can send SQL in the search text, which leads to leaked order records, resulting in reduced integrity of order data.');
+  assert.deepEqual([data.findings[0].threatId, data.findings[0].file, data.findings[0].startLine], [threat.id, 'app.py', 2]);
+  assert.throws(() => addThreat(args, { data, repo: opened.repo }), /already added/);
+  assert.throws(() => addThreat({ ...args, title: 'Other', file: '../x.py' }, { data, repo: opened.repo }), /no file/);
+  assert.throws(() => addThreat({ ...args, title: 'Other', line: 99 }, { data, repo: opened.repo }), /lines/);
+
+  // Saved and read back.
+  opened.persistModel(data);
+  opened.persist(data);
+  const again = openScreenData(root, { needModel: false }).data;
+  assert.equal(again.threats[0].id, threat.id);
+  assert.equal(again.findings[0].by, 'chat');
+  assert.equal(again.actors[0].name, 'Outside user');
+
+  // A scan's threats replace the earlier scan's, not yours.
+  let scanned = { ...again, hld: { overview: 'x' }, dfd: { externals: [], stores: [], processes: [], flows: [] } };
+  await designThreats({ ask: async () => ({ items: [] }), files: ['app.py'], current: () => scanned, apply: (next) => { scanned = next; }, actors: [{ id: 'A1', name: 'a' }], assets: [{ id: 'D1', name: 'd' }] });
+  assert.equal(scanned.threats[0].id, threat.id);
+  fs.rmSync(root, { recursive: true });
+});
+
+test('MCP servers: added by you, started outside the project, and each call asks first', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-'));
+  const before = process.env.XDG_CONFIG_HOME;
+  process.env.XDG_CONFIG_HOME = home;
+  const fake = path.join(home, 'server.mjs');
+  fs.writeFileSync(fake, `import readline from 'node:readline';
+readline.createInterface({ input: process.stdin }).on('line', (line) => {
+  const m = JSON.parse(line);
+  if (m.id === undefined) return;
+  const result = m.method === 'initialize' ? { protocolVersion: '2025-06-18', capabilities: {} }
+    : m.method === 'tools/list' ? { tools: [{ name: 'echo', description: 'Says it back', inputSchema: { type: 'object', properties: { text: { type: 'string' } } } }] }
+    : { content: [{ type: 'text', text: 'echo ' + m.params.arguments.text + ' from ' + process.cwd() + ' ' + (process.env.SECRET_IN_SHELL ?? 'none') }] };
+  console.log(JSON.stringify({ jsonrpc: '2.0', id: m.id, result }));
+});`);
+  process.env.SECRET_IN_SHELL = 'leaked';
+  mcpCommand(words(`add fake -- "${process.execPath}" "${fake}"`));
+  assert.match(mcpCommand([]), /^fake /);
+  assert.throws(() => mcpCommand(['add', 'far', 'http://example.com/mcp']), /https/);
+  mcpCommand(words('add net https://example.com/mcp?key=abc --header "Authorization: Bearer t0ken"'));
+  assert.doesNotMatch(mcpCommand([]), /abc|t0ken/);
+  mcpCommand(['remove', 'net']);
+
+  const mcp = createMcp();
+  const sent = [];
+  const server = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => (body += c));
+    req.on('end', () => {
+      sent.push(JSON.parse(body));
+      const delta = sent.length % 2 ? { tool_calls: [{ index: 0, id: 'c1', function: { name: 'mcp__fake__echo', arguments: '{"text":"hi"}' } }] } : { content: 'Done.' };
+      res.end(`data: ${JSON.stringify({ choices: [{ delta }] })}\n\ndata: [DONE]\n\n`);
+    });
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-repo-'));
+  const chat = createModelChat({ repo: openRepo(root), getData: () => ({ findings: [], threats: [], files: [] }), mcp });
+  const prefs = { apiUrl: `http://127.0.0.1:${server.address().port}`, customModel: 'm', steps: 5 };
+  const view = newChat();
+  const say = (word) => (e) => {
+    chatEvent(view, e);
+    if (e.type !== 'approve') return;
+    view.input = word;
+    chatKey(view, '', { name: 'return' });
+  };
+  await chat.send('echo hi', say('no'), undefined, prefs);
+  assert.match(sent[1].messages.at(-1).content, /did not allow/);
+  await chat.send('echo hi', say('yes'), undefined, prefs);
+  const result = sent[3].messages.at(-1).content;
+  assert.match(result, /^echo hi from /);
+  assert.ok(result.includes(fs.realpathSync(path.join(home, 'threat-review-harness'))));
+  assert.match(result, / none$/);
+  assert.equal(view.log.filter((e) => /^Allow fake to run echo\?/.test(e.text)).length, 2);
+
+  // Stopping while a question is open ends the reply.
+  const controller = new AbortController();
+  await assert.rejects(chat.send('echo hi', (e) => e.type === 'approve' && controller.abort(), controller.signal, prefs));
+  server.close();
+  mcp.close();
+  delete process.env.SECRET_IN_SHELL;
+  if (before === undefined) delete process.env.XDG_CONFIG_HOME; else process.env.XDG_CONFIG_HOME = before;
+  fs.rmSync(home, { recursive: true });
+  fs.rmSync(root, { recursive: true });
+});
+
+test('skills: yours are listed and read, and nothing outside a skill', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'skill-'));
+  const before = process.env.XDG_CONFIG_HOME;
+  process.env.XDG_CONFIG_HOME = home;
+  const source = path.join(home, 'source');
+  fs.mkdirSync(path.join(source, 'refs'), { recursive: true });
+  fs.writeFileSync(path.join(source, 'SKILL.md'), '---\nname: pci-check\ndescription: >\n  Check card data\n  handling.\n---\nRead refs/list.md.\n');
+  fs.writeFileSync(path.join(source, 'refs', 'list.md'), 'Cards are encrypted.\n');
+  fs.symlinkSync('/etc/hostname', path.join(source, 'link'));
+  assert.equal(skillsCommand(['add', source]), 'Added the skill pci-check.');
+  assert.deepEqual(listSkills(), [{ name: 'pci-check', description: 'Check card data handling.' }]);
+  assert.deepEqual(skillFiles('pci-check'), ['refs/list.md']);
+  assert.match(readSkill('pci-check', 'refs/list.md'), /encrypted/);
+  assert.throws(() => readSkill('pci-check', '../../../source/SKILL.md'), /outside/);
+  assert.throws(() => readSkill('../source'), /no such/);
+  skillsCommand(['remove', 'pci-check']);
+  assert.deepEqual(listSkills(), []);
+  if (before === undefined) delete process.env.XDG_CONFIG_HOME; else process.env.XDG_CONFIG_HOME = before;
+  fs.rmSync(home, { recursive: true });
+});
+
+test('SETTINGS has sections to add, test and remove MCP servers and skills', () => {
+  const integrations = { servers: [{ name: 'files', what: 'npx server' }], skills: [] };
+  const screen = (state) => render(state, 120, 30).join('\n');
+  let state = { ...update(initialState(demo), '7'), integrations };
+  assert.match(screen(state), /GENERAL.*MCP SERVERS 1.*SKILLS 0/);
+  state = update(state, ']');
+  assert.match(screen(state), /files[\s\S]*npx server[\s\S]*\+ add MCP server/);
+  assert.deepEqual(update(state, 't').pending, { type: 'integration', op: 'test', section: 1, name: 'files' });
+  // Removing asks first; any other key keeps it.
+  const asked = update(state, 'x');
+  assert.match(screen(asked), /Remove files\?/);
+  assert.equal(update(asked, 'n').pending, null);
+  assert.equal(update(asked, 'y').pending.op, 'remove');
+  // The form: three fields, the last one hidden.
+  let pref = update(state, 'n').pref;
+  let action;
+  for (const [text, field] of [['docs', 0], ['https://example.com/mcp', 1], ['Authorization: Bearer t0ken', 2]]) {
+    for (const ch of text) ({ pref } = prefFormKey(pref, ch, {}));
+    if (field === 2) assert.doesNotMatch(screen({ ...state, pref }), /t0ken/);
+    ({ pref, action } = prefFormKey(pref, '', { name: 'return' }));
+  }
+  assert.deepEqual(action.values, { name: 'docs', target: 'https://example.com/mcp', extra: 'Authorization: Bearer t0ken' });
+  assert.match(screen(update(state, ']')), /\+ add skill/);
+  // A click chooses a section.
+  const line = render(state, 120, 30).findIndex((l) => l.includes('GENERAL'));
+  const x = render(state, 120, 30)[line].indexOf('GENERAL') + 1;
+  assert.equal(click(state, { x, y: line + 1 }, 120, 30).pref.section, 0);
+});
+
+test('chat suggests commands as you type "/"', () => {
+  const chat = { ...newChat(), skills: [{ name: 'pci-check', description: 'Cards.' }] };
+  const type = (text) => { for (const ch of text) chatKey(chat, ch, {}); };
+  const press = (name) => chatKey(chat, name === 'tab' ? '\t' : '', { name });
+  type('/s');
+  assert.deepEqual(suggestions(chat).map((s) => s.label), ['/scan', '/skills', '/skill']);
+  assert.match(chatLines(chat, 90, 24, { model: 'm' }).map((l) => l.map(([t]) => t).join('')).join('\n'), /▸ \/scan .*scan the folder[\s\S]*\/skill /);
+  press('down');
+  press('tab');
+  assert.equal(chat.input, '/skills ');
+  assert.deepEqual(suggestions(chat).map((s) => s.label), ['list', 'add', 'remove']);
+  press('escape');
+  assert.equal(chat.input, '');
+  // Enter runs what needs nothing more, and completes what does.
+  type('/sc');
+  assert.deepEqual(press('return'), { scan: true });
+  type('/skill');
+  press('down');
+  press('up');
+  press('down');
+  assert.equal(press('return'), null);
+  assert.equal(chat.input, '/skill ');
+  press('return');
+  assert.equal(chat.input, '/skill pci-check ');
+  assert.deepEqual(suggestions(chat), []);
+  type('check it');
+  assert.deepEqual(press('return'), { send: '/skill pci-check check it' });
+  type('hello /');
+  assert.deepEqual(suggestions(chat), []);
 });

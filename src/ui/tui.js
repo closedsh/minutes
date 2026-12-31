@@ -6,6 +6,10 @@ import { mergeReview } from '../scan/merge.js';
 import { remediationPlan } from './artifacts.js';
 import { hashOf } from '../shared/hash.js';
 import { chatKey, chatEvent } from './chat-view.js';
+import { words, mcpCommand, skillsCommand } from '../model/extensions.js';
+import { readServers, describeServer } from '../model/mcp.js';
+import { listSkills } from '../model/skills.js';
+import { prefFormKey, MCP } from './integrations.js';
 import { isWide } from './threat-model.js';
 import { runPipeline, STEPS } from '../scan/pipeline.js';
 import { LANES } from './chat-view.js';
@@ -19,7 +23,7 @@ import { copyText } from './clipboard.js';
 import { pickerKey, openList } from './model-picker.js';
 import { loadSettings, saveSetting, loadColumns, saveColumns, modelOf, SETTINGS } from '../project/settings.js';
 
-export function runTui(data, { onChange = () => {}, onCodeChange = () => {}, onModelChange = () => {}, reviewer, threatReviewer, chat, model, session, modelName, scanner, testModel, listModels, onData = () => {} } = {}) {
+export function runTui(data, { mcp, onChange = () => {}, onCodeChange = () => {}, onModelChange = () => {}, reviewer, threatReviewer, chat, model, session, modelName, scanner, testModel, listModels, onData = () => {} } = {}) {
   const { stdin, stdout } = process;
   if (!stdin.isTTY || !stdout.isTTY) throw new Error('the screen needs an interactive terminal');
   const mouse = createMouse();
@@ -141,13 +145,21 @@ export function runTui(data, { onChange = () => {}, onCodeChange = () => {}, onM
       timer = setInterval(() => { state.tick++; draw(); }, 100);
       try {
         onData(state.data);
-        await chat.send(text, (event) => chatEvent(view, event), controller.signal, state.settings);
+        await chat.send(text, (event) => {
+          if (event.type !== 'data') return chatEvent(view, event);
+          // Made from the results as they are now, so a scan in progress is not undone.
+          const next = event.change(state.data);
+          keep(next);
+          state = { ...state, data: next };
+          onData(next);
+        }, controller.signal, state.settings);
       } catch (err) {
         const hint = err.status === 401 || /authentication method/i.test(err.message) ? ' Sign in with "ant auth login", set ANTHROPIC_API_KEY, or add a key on Settings.' : '';
         view.log.push(controller.signal.aborted ? { kind: 'note', text: 'Stopped. That turn was not kept.' } : { kind: 'error', text: (hint ? 'Not signed in.' : err.message) + hint });
       }
       clearInterval(timer);
       view.busy = false;
+      if (view.ask) { view.input = view.ask.draft; view.ask = null; }
       running = null;
       if (!restored) draw();
     };
@@ -326,6 +338,7 @@ export function runTui(data, { onChange = () => {}, onCodeChange = () => {}, onM
       runTest();
     };
     const run = (action) => {
+      if (action.type === 'integration') integrate(action);
       if (action.type === 'models') loadModels();
       if (action.type === 'pick') choose(action.name);
       if (action.type === 'test') runTest();
@@ -375,7 +388,63 @@ export function runTui(data, { onChange = () => {}, onCodeChange = () => {}, onM
       }
       if (!restored) draw();
     };
+    const extension = async (kind, rest) => {
+      try {
+        const args = words(rest);
+        log((kind === 'mcp' ? mcpCommand : skillsCommand)(args), 'note');
+        // Listing also starts the servers, to show what each one offers.
+        if (kind === 'mcp' && mcp?.configured && (!args.length || args[0] === 'list' || args[0] === 'add')) {
+          draw();
+          const found = await mcp.tools();
+          for (const s of found.servers) log(`${s.name}: ${s.tools.length} tool(s): ${s.tools.slice(0, 20).join(', ')}${s.tools.length > 20 ? ', …' : ''}`);
+          for (const failure of found.failures) log(`MCP ${failure}`, 'error');
+        }
+      } catch (err) {
+        log(err.message, 'error');
+      }
+      if (!restored) draw();
+    };
+    // What SETTINGS lists. Read again each time, as the shell commands change it too.
+    const integrations = () => {
+      if (!mcp) return { servers: [], skills: [], error: 'This is the demo, so nothing can be added here.' };
+      let servers = [];
+      let error = '';
+      try { servers = Object.entries(readServers()).map(([name, server]) => ({ name, what: describeServer(server) })); } catch (err) { error = err.message; }
+      return { servers, skills: listSkills(), error };
+    };
+    const integrate = async ({ op, section, name, values }) => {
+      const set = (change) => { state = { ...state, pref: { ...state.pref, ...change } }; };
+      const status = (said) => { set({ status: { ...state.pref.status, [name]: said } }); if (!restored) draw(); };
+      try {
+        if (!mcp) throw new Error('This is the demo, so nothing can be changed.');
+        if (op === 'add') {
+          let said;
+          if (section === MCP) {
+            const target = words(values.target ?? '');
+            const extra = (values.extra ?? '').trim();
+            said = mcpCommand(['add', (values.name ?? '').trim(), ...(extra ? [/^https?:/.test(target[0] ?? '') ? '--header' : '--env', extra] : []), '--', ...target]);
+          } else said = skillsCommand(['add', (values.folder ?? '').trim()]);
+          set({ form: null, note: said });
+        } else if (op === 'remove') {
+          if (section === MCP) { mcpCommand(['remove', name]); mcp.forget(name); } else skillsCommand(['remove', name]);
+          set({ row: 0, note: `Removed ${name}.` });
+        } else if (op === 'test') {
+          status({ text: 'starting…' });
+          const found = await mcp.tools();
+          const server = found.servers.find((s) => s.name === name);
+          const failed = found.failures.find((f) => f.startsWith(`${name}: `));
+          status(server ? { ok: true, text: `✓ ${server.tools.length} tool(s): ${server.tools.slice(0, 20).join(', ')}${server.tools.length > 20 ? ', …' : ''}` } : { ok: false, text: `✗ ${failed?.slice(name.length + 2) ?? 'no answer'}` });
+        }
+      } catch (err) {
+        if (state.pref.form) set({ form: { ...state.pref.form, error: err.message } });
+        else set({ note: err.message });
+      }
+      state = { ...state, integrations: integrations() };
+      if (!restored) draw();
+    };
     const onChatKey = (ch, key) => {
+      // Read when a command is started, so the names offered are current.
+      if (ch === '/' && mcp) state.chat.skills = listSkills();
       const action = chatKey(state.chat, ch, key, selectedFinding(state));
       if (action?.scan) startScan(true);
       else if (action === 'stop') running?.abort();
@@ -383,6 +452,7 @@ export function runTui(data, { onChange = () => {}, onCodeChange = () => {}, onM
       else if (action === 'leave') state = update(state, 'escape');
       else if (action?.clear) chat?.clear();
       else if (action?.forget) log(scanner?.memory ? `Forgot ${scanner.memory.forget()} remembered answer(s). Your decisions are kept; /scan asks the model again.` : 'There is no memory to forget here.');
+      else if (action?.extension) extension(action.extension, action.rest);
       else if (action?.send) send(action.send);
       else if (action?.rename) state = { ...state, settings: { ...state.settings, session: action.rename } };
       if (!state.chat.pasting) draw();
@@ -432,6 +502,7 @@ export function runTui(data, { onChange = () => {}, onCodeChange = () => {}, onM
         }
         if (!report && key.name === 'tab' && key.shift) {
           state = update({ ...state, edit: null }, 'shift-tab');
+          if (state.tab === PREFS) state = { ...state, integrations: integrations() };
           draw();
           return showKnowledge();
         }
@@ -440,6 +511,13 @@ export function runTui(data, { onChange = () => {}, onCodeChange = () => {}, onM
           return state.edit?.pasting ? undefined : draw();
         }
         if (state.edit && report.wheel) return;
+        if (state.tab === PREFS && state.pref.form && !(report?.click)) {
+          if (report) return;
+          const { pref, action } = prefFormKey(state.pref, ch, key);
+          state = { ...state, pref };
+          if (action) integrate(action);
+          return pref.form?.pasting ? undefined : draw();
+        }
         if (state.tab === THREATS && state.tm.form) {
           if (report) return;
           const { data, model } = formKey(state.data, state.tm, ch, key);
@@ -470,6 +548,7 @@ export function runTui(data, { onChange = () => {}, onCodeChange = () => {}, onM
         else if (report.click) next = click(state, report.click, stdout.columns, stdout.rows);
         else return;
         // Rebuilding the imports rebuilds the knowledge graph too.
+        if (next.tab === PREFS && state.tab !== PREFS) next = { ...next, integrations: integrations() };
         if (state.tab === GRAPHS && !report && ch === 'r') next = { ...next, data: { ...next.data, knowledge: null, knowledgeNote: '' } };
         keep(next.data);
         const { pending } = next;

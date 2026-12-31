@@ -4,7 +4,40 @@ import { markdown } from './markdown.js';
 
 export const newChat = () => ({ input: '', log: [], busy: false, scroll: 0, tokens: 0, pasting: false });
 
-const HELP = 'Ask about the code. /finding <question> attaches the finding selected on Review. /scan scans the folder again. /clear starts over. /forget drops the scan memory. /rename <name> names the session. Esc stops a reply or goes back.';
+const HELP = 'Ask about the code. /finding <question> attaches the finding selected on Review. /scan scans the folder again. /clear starts over. /forget drops the scan memory. /mcp lists, adds and removes MCP servers. /skills does the same for skills, and /skill <name> <request> uses one. /rename <name> names the session. Esc stops a reply or goes back.';
+
+// What can follow "/". `more` marks one that needs something typed after it.
+const COMMANDS = [
+  ['/scan', 'scan the folder again'], ['/finding', 'ask about the finding selected on Review'], ['/mcp', 'list, add and remove MCP servers'], ['/skills', 'list, add and remove skills'],
+  ['/skill', 'use one of your skills', true], ['/clear', 'start a new chat'], ['/forget', 'drop the scan memory'], ['/rename', 'name the session', true], ['/help', 'what you can do here'],
+];
+const ACTIONS = {
+  '/mcp': [['list', 'your servers and their tools'], ['add', '<name> <command or https address>', true], ['remove', '<name>', true]],
+  '/skills': [['list', 'your skills'], ['add', '<folder with a SKILL.md>', true], ['remove', '<name>', true]],
+};
+
+// The suggestions for what is typed so far. `text` is what the input becomes.
+export function suggestions(chat) {
+  const { input } = chat;
+  if (!input.startsWith('/') || chat.busy || chat.ask) return [];
+  const [, command, typed] = input.match(/^(\/\S+)\s+(\S*)$/) ?? [];
+  if (command === '/skill') return (chat.skills ?? []).filter((s) => s.name.startsWith(typed)).map((s) => ({ text: `/skill ${s.name}`, label: s.name, help: s.description, more: true }));
+  if (command) return (ACTIONS[command] ?? []).filter(([name]) => name.startsWith(typed)).map(([name, help, more]) => ({ text: `${command} ${name}`, label: name, help, more }));
+  if (/\s/.test(input)) return [];
+  return COMMANDS.filter(([name]) => name.startsWith(input)).map(([name, help, more]) => ({ text: name, label: name, help, more }));
+}
+const picked = (chat, found) => Math.min(chat.pick ?? 0, found.length - 1);
+
+const SHOWN = 9; // every command, without scrolling
+function suggestionLines(chat, w) {
+  const found = suggestions(chat);
+  if (!found.length) return [];
+  const at = picked(chat, found);
+  const top = Math.max(0, Math.min(at - SHOWN + 1, found.length - SHOWN));
+  const pad = Math.max(...found.map((s) => width(s.label))) + 2;
+  return [...found.slice(top, top + SHOWN).map((s, i) => fit([[top + i === at ? ' ▸ ' : '   ', 'teal'], [clean(s.label).padEnd(pad), top + i === at ? 'tealBold' : 'teal'], [clean(s.help ?? ''), 'dim']], w)),
+    [['   ↑↓ choose · Tab complete · Enter run · Esc clear', 'dim']]];
+}
 
 export function chatEvent(chat, event) {
   const last = chat.log.at(-1);
@@ -14,10 +47,39 @@ export function chatEvent(chat, event) {
   } else if (event.type === 'tool') chat.log.push({ kind: 'tool', text: `${event.agent ? `  ${event.agent} › ` : ''}${event.name}(${event.arg})` });
   else if (event.type === 'result') chat.log.push({ kind: event.ok ? 'result' : 'error', text: `${event.agent ? `${event.agent}: ` : ''}${event.text}` });
   else if (event.type === 'usage') chat.tokens += event.tokens;
+  else if (event.type === 'approve') {
+    const args = clean(event.args);
+    chat.log.push({ kind: 'note', text: `Allow ${event.server} to run ${clean(event.tool)}? It is sent: ${args.slice(0, 2000)}${args.length > 2000 ? ` … and ${args.length - 2000} more characters` : ''}\nType yes, no, or always (for this tool until you quit), then Enter.` });
+    // What you were typing is put aside, so it cannot answer for you.
+    chat.ask = { answer: event.answer, draft: chat.input };
+    chat.input = '';
+    chat.scroll = 0;
+  }
 }
 
 // Applies a key to the chat. Returns what the app must do next: { send }, { clear }, 'stop', 'leave' or null.
 export function chatKey(chat, ch, key, finding) {
+  const found = chat.pasting ? [] : suggestions(chat);
+  if (found.length) {
+    const at = picked(chat, found);
+    if (key.name === 'up' || key.name === 'down') {
+      chat.pick = (at + (key.name === 'up' ? -1 : 1) + found.length) % found.length;
+      return null;
+    }
+    if (key.name === 'escape') {
+      chat.input = '';
+      return null;
+    }
+    const enter = key.name === 'return' || key.name === 'enter';
+    if (key.name === 'tab' || enter) {
+      const choice = found[at];
+      // Typed in full already, or chosen with Tab: nothing is run that you did not see.
+      chat.pick = 0;
+      chat.input = choice.more || !enter ? `${choice.text} ` : choice.text;
+      return enter && !choice.more ? submit(chat, finding) : null;
+    }
+    chat.pick = 0;
+  }
   if (key.name === 'paste-start') chat.pasting = true;
   else if (key.name === 'paste-end') chat.pasting = false;
   else if (key.name === 'escape') return chat.busy ? 'stop' : 'leave';
@@ -28,11 +90,23 @@ export function chatKey(chat, ch, key, finding) {
   else if (key.name === 'return' || key.name === 'enter') {
     // A pasted newline must not send half a message.
     if (chat.pasting) chat.input += ' ';
+    else if (chat.ask) reply(chat);
     else return submit(chat, finding);
   } else if (key.name === 'backspace') chat.input = [...chat.input].slice(0, -1).join('');
   else if (key.ctrl && key.name === 'u') chat.input = '';
   else if (!key.ctrl && !key.meta && ch) chat.input += clean(ch.replace(/[\r\n]+/g, ' '));
   return null;
+}
+
+const ANSWERS = { y: 'yes', yes: 'yes', n: 'no', no: 'no', always: 'always' };
+function reply(chat) {
+  const said = ANSWERS[chat.input.trim().toLowerCase()];
+  if (!said) return;
+  const { answer: give, draft } = chat.ask;
+  chat.ask = null;
+  chat.input = draft;
+  chat.log.push({ kind: 'note', text: said === 'no' ? 'Not allowed.' : said === 'always' ? 'Allowed until you quit.' : 'Allowed once.' });
+  give(said);
 }
 
 function submit(chat, finding) {
@@ -48,6 +122,7 @@ function submit(chat, finding) {
     return { clear: true };
   }
   if (command === '/forget') return { forget: true };
+  if (command === '/mcp' || command === '/skills') return { extension: command.slice(1), rest: rest.join(' ') };
   if (command === '/help') {
     chat.log.push({ kind: 'note', text: HELP });
     return null;
@@ -66,6 +141,11 @@ function submit(chat, finding) {
     }
     const { code, decision, ...facts } = finding;
     send = `<finding>\n${JSON.stringify(facts)}\n</finding>\n${rest.join(' ') || 'Explain this finding and check whether it is real.'}`;
+  } else if (command === '/skill') {
+    if (!rest.join('').trim()) {
+      chat.log.push({ kind: 'note', text: 'Use /skill <name> <what to do>. /skills lists them.' });
+      return null;
+    }
   } else if (command.startsWith('/')) {
     chat.log.push({ kind: 'note', text: `Unknown command ${command}. Try /help.` });
     return null;
@@ -146,14 +226,15 @@ export function chatLines(chat, w, h, { model, tick = 0, local, progress }) {
   // Show the end of a long input, where the cursor is.
   let shown = chat.input;
   while (width(shown) > inner - 5) shown = [...shown].slice(1).join('');
-  const style = chat.busy ? 'dim' : 'brand';
+  const style = chat.busy && !chat.ask ? 'dim' : 'brand';
   const box = [
     ...(progress ? progressLines(progress, w, tick, Math.max(6, h - 8)) : []),
-    chat.busy ? [[` ${SPIN[tick % SPIN.length]} working… `, 'amber'], ['Esc stops', 'dim']] : [],
+    ...suggestionLines(chat, inner),
+    chat.busy ? (chat.ask ? [[' ? answer yes, no or always ', 'amber'], ['Esc stops', 'dim']] : [[` ${SPIN[tick % SPIN.length]} working… `, 'amber'], ['Esc stops', 'dim']]) : [],
     [[`╭${'─'.repeat(inner - 2)}╮`, style]],
     [['│', style], ...fit([[' ❯ ', 'brand'], [shown, ''], [' ', 'cursor'], [chat.input ? '' : ' ask about the code, or /help', 'dim']], inner - 2), ['│', style]],
     [[`╰${'─'.repeat(inner - 2)}╯`, style]],
-    [[` ${model}`, 'purple'], [`  ·  ${'reads your files; cannot run or change them'}`, 'dim'], [chat.tokens ? `  ·  ${chat.tokens.toLocaleString('en-US')} tokens` : '', 'dim']],
+    [[` ${model}`, 'purple'], ['  ·  reads your files; MCP tools ask before they run', 'dim'], [chat.tokens ? `  ·  ${chat.tokens.toLocaleString('en-US')} tokens` : '', 'dim']],
   ];
   const room = Math.max(0, h - box.length);
   const lines = transcript(chat, inner);

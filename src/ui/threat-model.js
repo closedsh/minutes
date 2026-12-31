@@ -408,7 +408,7 @@ function detail(data, ref, w, view) {
   const badge = (severity, text) => out.push([[` ${SHORT[severity]} `, `${severity}Bar`], [` ${text}`, 'purple']]);
 
   if (ref.type === 'threat') {
-    badge(item.severity, `${item.stride} · ${item.id}${item.id.startsWith('M-') ? ' · by model' : item.id.startsWith('D-') ? ' · from data flow' : ''}`);
+    badge(item.severity, `${item.stride} · ${item.id}${item.id.startsWith('M-') ? ' · by model' : item.id.startsWith('D-') ? ' · from data flow' : item.id.startsWith('C-') ? ' · added from chat' : ''}`);
     // The threat is its statement; the short title only names it in the list.
     out.push([]);
     statementLines(item.description, w, out);

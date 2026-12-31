@@ -188,7 +188,7 @@ export function codeColumns(data, code, widths, height, tick, compact = false) {
   if (f) {
     const [label, style] = STATUS[f.decision ?? 'open'];
     para(f.title, 'bold');
-    right.push([[` ${f.severity.toUpperCase()} `, `${f.severity}Bar`], [f.by === 'codeql' ? (f.query?.startsWith('ai/') ? ' CodeQL · query written by AI' : ' CodeQL') : f.threat ? ` threat ${f.threat}${f.by === 'model' ? ' · by model' : ''}` : ' file review', 'purple']]);
+    right.push([[` ${f.severity.toUpperCase()} `, `${f.severity}Bar`], [f.by === 'codeql' ? (f.query?.startsWith('ai/') ? ' CodeQL · query written by AI' : ' CodeQL') : f.threat ? ` threat ${f.threat}${f.by === 'model' ? ' · by model' : f.by === 'chat' ? ' · added from chat' : ''}` : ' file review', 'purple']]);
     para(`${file} lines ${f.startLine}-${f.endLine}`, 'blue');
     right.push([[label, style], ['  ·  from reading code, not tested', 'dim']]);
     head('WHY IT MATTERS');

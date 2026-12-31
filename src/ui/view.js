@@ -11,6 +11,7 @@ import { SETTINGS, DEFAULTS, show, checkValue } from '../project/settings.js';
 import { overviewColumns } from './overview.js';
 import { pickerLines } from './model-picker.js';
 import { clean } from './text.js';
+import { newPref, prefKey, prefBar, prefLines, prefHints, setPrefSection, GENERAL } from './integrations.js';
 
 export const TABS = ['CHAT', 'THREAT MODEL', 'SECURE CODE REVIEW', 'GRAPHS', 'ARTIFACTS', 'OVERVIEW', 'SETTINGS', 'HELP'];
 export const [CHAT, THREATS, CODE, GRAPHS, ARTIFACTS, OVERVIEW, PREFS, HELP] = TABS.keys();
@@ -47,7 +48,7 @@ export function rows({ threats, findings, reviewed }) {
 }
 
 export function initialState(data) {
-  return { data, tab: CHAT, column: 0, pending: null, chat: newChat(), settings: { ...DEFAULTS }, setting: 0, edit: null, model: 'demo, no model connected', tick: 0, code: newCodeReview(), graphs: newGraphs(), art: newArtifacts(), sizes: {}, last: THREATS, tm: newModel() };
+  return { data, tab: CHAT, column: 0, pending: null, chat: newChat(), settings: { ...DEFAULTS }, setting: 0, edit: null, model: 'demo, no model connected', tick: 0, code: newCodeReview(), graphs: newGraphs(), art: newArtifacts(), sizes: {}, last: THREATS, tm: newModel(), pref: newPref(), integrations: { servers: [], skills: [] } };
 }
 
 // Moves a choice to its next or previous value, or starts typing into a text setting.
@@ -86,10 +87,15 @@ export function editKey(state, ch, key) {
 const openCode = (state, { file, title }) => ({ ...go(state, CODE), code: openFile(state.data, state.code, file, title), pending: null });
 
 // `last` remembers which review tab you were on, for /finding in Chat.
-const go = (state, tab) => ({ ...state, tab, picker: null, last: tab === THREATS || tab === CODE ? tab : state.last });
+const go = (state, tab) => ({ ...state, tab, picker: null, pref: { ...state.pref, form: null, confirm: null, note: null }, last: tab === THREATS || tab === CODE ? tab : state.last });
 
 export function update(state, key) {
   const delta = key === 'up' || key === 'k' ? -1 : key === 'down' || key === 'j' ? 1 : 0;
+  // While a removal waits for its answer, any key is the answer.
+  if (state.tab === PREFS && state.pref.confirm && key !== 'shift-tab') {
+    const { pref, action } = prefKey(state.pref, state.integrations, key);
+    return { ...state, pref, pending: action };
+  }
   if (key === 'shift-tab') return go(state, (state.tab + 1) % TABS.length);
   if (TABS[Number(key) - 1]) return go(state, Number(key) - 1);
   if (key === '?') return go(state, HELP);
@@ -104,6 +110,11 @@ export function update(state, key) {
   if (state.tab === GRAPHS) return { ...state, graphs: graphKey(state.data, state.graphs, key) };
   if (state.tab === ARTIFACTS) return { ...state, art: artifactKey(state.data, state.art, key, state.chat.log) };
   if (state.tab === PREFS) {
+    if (key === '[' || key === ']') return { ...state, edit: null, picker: null, pref: setPrefSection(state.pref, state.pref.section + (key === ']' ? 1 : -1)) };
+    if (state.pref.section !== GENERAL) {
+      const { pref, action } = prefKey(state.pref, state.integrations, key);
+      return { ...state, pref, pending: action ?? null };
+    }
     if (delta) return { ...state, setting: Math.max(0, Math.min(SETTINGS.length - 1, state.setting + delta)) };
     if (['return', 'space', 'right'].includes(key)) return change(state, state.setting, 1);
     return key === 'left' ? change(state, state.setting, -1) : state;
@@ -126,7 +137,7 @@ const KEYS = [['click', 'open a tab, or pick a threat, file or finding'], ['Shif
   ['r', 'review the chosen file (SECURE CODE REVIEW), PgUp PgDn scroll code'], ['a', 'accept the finding'], ['f', 'mark as false positive'], ['u', 'undo your decision'],
   ['GRAPHS', 'v calls, imports or data flow, d depth, e export file, w export all, r rebuild'], ['ARTIFACTS', 't threats, c code, s SARIF, h chat'],
   ['Esc', 'stop a review, or back to Chat'], ['Ctrl+L', 'draw the screen again'], ['q', 'quit'],
-  ['In Settings', 'j k pick, Enter or ← → change, or click'], ['In Chat', 'Enter send, Esc stop or leave, ↑ ↓ scroll, Ctrl+C quit']];
+  ['In Settings', '[ ] section, j k pick, Enter or ← → change, or click'], ['', 'MCP servers and skills: n add, x remove, t test a server'], ['In Chat', 'Enter send, Esc stop or leave, ↑ ↓ scroll, Ctrl+C quit']];
 
 const HINTS = [
   [['Enter', 'send'], ['Shift+Tab', 'next tab'], ['/help', 'commands'], ['↑↓', 'scroll'], ['Esc', 'stop or leave'], ['Ctrl+C', 'quit']],
@@ -259,7 +270,9 @@ export function frame(state, cols, rowCount) {
   if (state.tab === ARTIFACTS && !narrow) shown.pop();
   const widths = big || [CHAT, PREFS, HELP].includes(state.tab) ? [w] : state.tab === ARTIFACTS && !narrow ? columnsOf(state, cols) : shown.map((c) => three[c]);
 
-  const height = rowCount - (state.tab === THREATS ? 14 : [CODE, GRAPHS, ARTIFACTS].includes(state.tab) ? 9 : 8);
+  // SETTINGS has its own row of sections under the tabs.
+  const sections = state.tab === PREFS ? prefBar(state.pref, state.integrations) : null;
+  const height = rowCount - (sections ? 10 : state.tab === THREATS ? 14 : [CODE, GRAPHS, ARTIFACTS].includes(state.tab) ? 9 : 8);
   const list = rows(state.data);
   let blocks;
   let code;
@@ -276,7 +289,7 @@ export function frame(state, cols, rowCount) {
   } else if (state.tab === PREFS && state.picker) {
     blocks = [pickerLines(state.picker, state.settings.customModel, w - 2, height)];
   } else if (state.tab === PREFS) {
-    const { lines, at } = settingsLines(state, w - 2);
+    const { lines, at } = state.pref.section === GENERAL ? settingsLines(state, w - 2) : prefLines(state.pref, state.integrations, w - 2);
     blocks = [lines.slice(Math.max(0, Math.min(at - height + 6, lines.length - height)))];
   } else if (state.tab === HELP) {
     blocks = [[heading('KEYS', 'brand'), [], ...KEYS.map(([k, d]) => [[`  ${k.padEnd(13)}`, 'tealBold'], [d]])]];
@@ -322,7 +335,8 @@ export function frame(state, cols, rowCount) {
       state.scanning ? [[`${state.scanning}  `, 'amber']] : counts.length ? counts : state.data.findings.length + fileFindings.length ? [['all triaged ✓  ', 'greenBold']] : [], w)),
     [['├' + '─'.repeat(w) + '┤', 'frame']],
     full([[' ', ''], ...tabs]),
-    ...(code?.bar ? [underline(chosen), full(code.bar), underline(code.under), full(code.path), rule('├', '┬', '┤')] : [underline(chosen, rule('├', '┬', '┤'))]),
+    ...(code?.bar ? [underline(chosen), full(code.bar), underline(code.under), full(code.path), rule('├', '┬', '┤')]
+      : sections ? [underline(chosen), full(sections.bar), underline(sections.under, rule('├', '┬', '┤'))] : [underline(chosen, rule('├', '┬', '┤'))]),
   ];
   if (titles) out.push(titles);
   if (titles && code?.bar) out.push(rule('├', '┼', '┤'));
@@ -330,7 +344,7 @@ export function frame(state, cols, rowCount) {
     out.push([bar, ...shown.flatMap((_, c) => [...fit([[' ', ''], ...(blocks[c][i] ?? [])], widths[c]), after(c)])]);
   }
   out.push(rule('├', '┴', '┤'),
-    full(spread((state.flash ? [['✓', state.flash]] : state.picker ? [['↑↓', 'move'], ['Enter', 'choose'], ['Esc', 'cancel']] : state.edit ? [['Enter', 'save'], ['Esc', 'cancel'], ['Ctrl+U', 'clear']] : state.tab === THREATS ? threatHints(state) : state.local && state.tab === CODE ? [['r', 'rescan'], ...HINTS[CODE].slice(1)] : HINTS[state.tab])
+    full(spread((state.flash ? [['✓', state.flash]] : state.picker ? [['↑↓', 'move'], ['Enter', 'choose'], ['Esc', 'cancel']] : state.edit ? [['Enter', 'save'], ['Esc', 'cancel'], ['Ctrl+U', 'clear']] : state.tab === THREATS ? threatHints(state) : state.tab === PREFS && state.pref.section !== GENERAL ? prefHints(state.pref) : state.local && state.tab === CODE ? [['r', 'rescan'], ...HINTS[CODE].slice(1)] : HINTS[state.tab])
       .reduce((kept, [k, d]) => (kept.room >= width(k) + width(d) + 3 ? { room: kept.room - width(k) - width(d) - 3, spans: [...kept.spans, [` ${k}`, 'tealBold'], [` ${d} `, 'dim']] } : { ...kept, room: 0 }), { room: w - width(state.settings.session) - (state.usage ? 30 : 4), spans: [] }).spans, [...(state.usage ? [[` ctx ${short(state.usage.context)}${state.usage.window ? `/${short(state.usage.window)}` : ''} · ${short(state.usage.tokens)} tokens `, 'dim']] : []), [` ◈ ${state.settings.session} `, 'purple']], w)),
     [['╰' + '─'.repeat(w) + '╯', 'frame']]);
   return out;
@@ -377,6 +391,12 @@ export function click(state, { x, y }, cols, rowCount) {
   if (state.edit) state = { ...state, edit: null };
   if (state.tm.form) return state;
   if ('tab' in target) return go(state, target.tab);
+  if ('pref' in target) return { ...state, edit: null, picker: null, pref: setPrefSection(state.pref, target.pref) };
+  if ('prefRow' in target) {
+    const picked = { ...state, pref: { ...state.pref, row: target.prefRow, confirm: null, note: null } };
+    // The last row is the button that adds one.
+    return target.prefRow >= (state.pref.section === 1 ? state.integrations.servers : state.integrations.skills).length ? update(picked, 'return') : picked;
+  }
   // The keys stay with the list you clicked in: column 1 is the files.
   if ('file' in target) return { ...state, code: { ...selectFile(state.data, state.code, target.file), column: 1 } };
   if ('node' in target) return { ...state, graphs: { ...selectNode(state.graphs, state.graphs.files.indexOf(target.node)), column: state.graphs.column } };

@@ -6,6 +6,8 @@ import { parseArgs } from 'node:util';
 const HELP = `Usage: minutes [folder]        open the app on a folder (default: this one); /scan scans it
        minutes scan [folder]   scan and write the reports, without opening the app
        minutes demo            the app on made-up sample data
+       minutes mcp             list, add or remove MCP servers for chat
+       minutes skills          list, add or remove skills for chat
        minutes login           sign in with your browser and set up the hosted model (--yes replaces a proxy already set)
        minutes update          get the latest version (--force installs it again)
        minutes --version       show the version
@@ -14,6 +16,12 @@ The model is local (qwen2.5-coder 7B through Ollama) unless SETTINGS has a proxy
 Results are saved in <folder>/.harness/`;
 
 async function main() {
+  // These take their own options, so they are read before the rest.
+  const [word, ...rest] = process.argv.slice(2);
+  if (word === 'mcp' || word === 'skills') {
+    const { mcpCommand, skillsCommand } = await import('../src/model/extensions.js');
+    return console.log((word === 'mcp' ? mcpCommand : skillsCommand)(rest));
+  }
   const { values, positionals } = parseArgs({ allowPositionals: true, options: { name: { type: 'string' }, force: { type: 'boolean' }, yes: { type: 'boolean', short: 'y' }, version: { type: 'boolean', short: 'v' }, help: { type: 'boolean', short: 'h' } } });
   if (values.help) return console.log(HELP);
   const [first = '.', second] = positionals;
@@ -69,12 +77,15 @@ async function main() {
   const { findPoints } = await import('../src/analysis/endpoints.js');
   const memory = openMemory(repo.root);
   let live = data;
-  const chat = createModelChat({ repo, getData: () => live, memory });
+  const { createMcp } = await import('../src/model/mcp.js');
+  const mcp = createMcp();
+  const chat = createModelChat({ repo, getData: () => live, memory, mcp });
   return runTui(data, {
+    mcp,
     onChange: persist, onCodeChange: persistCode, onModelChange: persistModel, chat, modelName: labelOf, testModel: testConnection, listModels, session: values.name ?? repo.name,
     onData: (next) => { live = next; },
     scanner: { memory, files: () => repo.list(), readLines: repo.readLines, ask, model: idOf, agents: agentsOf, knowledge: buildKnowledge, git: inGit(repo.root), analyze: (files, readLines, options) => analyzeCodeql(repo.root, files, readLines, options), query: (language, ql, files, readLines, options) => runQuery(repo.root, language, ql, files, readLines, options), points: (files, readLines, options) => findPoints(repo.root, files, readLines, options), codeql: (files, readLines, options) => buildCodeql(repo.root, files, readLines, options), blocked: tooBroad ? 'This is your whole home folder or disk. Start minutes inside a project to scan it.' : '' },
-  });
+  }).finally(() => mcp.close());
 }
 
 main().catch(async (err) => {

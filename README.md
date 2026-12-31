@@ -132,9 +132,44 @@ Press `v` to change between calls, imports and data flow.
 ## Chat
 
 Ask questions about the code, for example *Which 5 files have the most lines?*
-Chat can count lines, list, search and read files, and look up the scan results. It cannot change files or run them.
+Chat can count lines, list, search and read files, and look up the scan results. It cannot change your files or run them by itself.
+
+To keep a risk that you talked about, ask for it: *add this threat*. Chat writes it to **THREAT MODEL** in the AWS threat grammar. If it knows the file and line, it also writes a finding to **SECURE CODE REVIEW**. Chat can add only when your message asks, and it cannot change or remove other results. Check what it adds.
 
 ![Chat](assets/02-chat.png)
+
+### MCP servers
+
+Chat can use the tools of [MCP](https://modelcontextprotocol.io) servers. Add MCP servers and skills on the **SETTINGS** tab: press `]` for **MCP SERVERS** or **SKILLS**, then `n` to add, `x` to remove and `t` to test a server.
+
+![MCP servers in settings](assets/20-mcp-servers.png)
+
+You can also add a server from your shell, or in chat with `/mcp`.
+
+```sh
+minutes mcp add files -- npx -y @modelcontextprotocol/server-filesystem /path/to/folder
+minutes mcp add docs https://example.com/mcp --header "Authorization: Bearer <token>"
+minutes mcp              # list
+minutes mcp remove files
+```
+
+- Chat asks before each tool call and shows what it sends. Type `yes`, `no` or `always`.
+- The list is in your home folder (`mcp.json`). A project cannot add a server.
+- A server is a program or service that you choose to trust. It runs with your rights.
+
+### Skills
+
+A skill is a folder with a `SKILL.md` file: instructions for one kind of task.
+
+```sh
+minutes skills add ~/path/to/my-skill
+minutes skills           # list
+minutes skills remove my-skill
+```
+
+Chat reads a skill when it fits your request. To choose one, type `/skill <name> <request>`. minutes reads the files of a skill and does not run its scripts. Scans do not use skills or MCP servers.
+
+Type `/` in CHAT to see the commands. Use the arrow keys to choose, `Tab` to complete and `Enter` to run.
 
 | Command | Result |
 |---|---|
