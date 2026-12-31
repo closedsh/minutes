@@ -889,6 +889,8 @@ test('clicking in a long list leaves the line under the pointer', () => {
     const y = lines(state).findIndex((line) => line.includes(name));
     const x = lines(state)[y].indexOf(name);
     state = click(state, { x: x + 1, y: y + 1 }, 140, 40);
+    // A finding opens on its own screen; going back shows the list as it was.
+    if (state.code.open) state = update(state, 'escape');
     assert.equal(lines(state)[y].indexOf(name), x, `${name} moved`);
   }
 });
@@ -1545,4 +1547,41 @@ test('a ticket can be edited, and the edits are saved with it', () => {
   assert.equal(buildTickets(again)[0].owner, 'Asha');
   for (const w of [40, 100]) for (const line of render(update(state, 'e'), w, 24)) assert.equal(line.length, w);
   fs.rmSync(root, { recursive: true });
+});
+
+test('a clicked finding opens on the whole screen, with tabs', () => {
+  const files = demoFiles();
+  const data = { ...demo, files: Object.keys(files).sort(), readFile: (f) => files[f] };
+  let state = update(initialState(data), '4');
+  const where = (s, match) => {
+    for (const [y, line] of frame(s, 120, 36).entries()) {
+      let x = 1;
+      for (const [text, , target] of line) {
+        if (target && match(target)) return { x, y: y + 1 };
+        x += [...text].length;
+      }
+    }
+  };
+  const screen = () => render(state, 120, 36).join('\n');
+  state = click(state, where(state, (t) => t.finding === 0), 120, 36);
+  assert.ok(state.code.open);
+  assert.match(screen(), /‹ back +▸CODE +DETAILS +DATA FLOW +FIX +VALIDATION[\s\S]*finding 1 of \d[\s\S]*▶ +\d+ │/);
+  assert.doesNotMatch(screen(), / FILES /);
+  state = update(state, ']');
+  assert.match(screen(), /▸DETAILS[\s\S]*WHY IT MATTERS[\s\S]*EVIDENCE/);
+  state = click(state, where(state, (t) => t.page === 3), 120, 36);
+  assert.match(screen(), /▸FIX[\s\S]*SUGGESTED FIX/);
+  state = update(update(state, 'n'), 'a');
+  assert.match(screen(), /✓ accepted +· +finding 2 of/);
+  for (let page = 0; page < 5; page++) {
+    for (const w of [40, 80, 120]) for (const line of render({ ...state, code: { ...state.code, page, view: null } }, w, 24)) assert.equal(line.length, w);
+  }
+  // Esc goes back to the list, not to Chat.
+  state = update(state, 'escape');
+  assert.equal(state.tab, 3);
+  assert.ok(!state.code.open);
+  assert.match(screen(), / FILES /);
+  assert.ok(update(state, 'return').code.open);
+  state = click(update(state, 'return'), where(update(state, 'return'), (t) => t.back), 120, 36);
+  assert.ok(!state.code.open);
 });

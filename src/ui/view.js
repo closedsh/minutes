@@ -6,7 +6,7 @@ import { newChat, chatLines } from './chat-view.js';
 import { newModel, modelKey, modelColumns, findingFor, follow, setSection, setPos, isWide, zoomBy, panBy, toggleWide, setKind } from './threat-model.js';
 import { newGraphs, graphKey, graphColumns, selectNode } from './graph-view.js';
 import { newArtifacts, artifactKey, artifactColumns, allFindings } from './artifacts.js';
-import { newCodeReview, codeKey, codeColumns, codeFinding, selectFile, selectFinding, openFile, visualColumn, focusFor } from './code-review.js';
+import { newCodeReview, codeKey, codeColumns, codeFinding, selectFile, selectFinding, openFile, visualColumn, focusFor, openFinding, findingLines, pageBar } from './code-review.js';
 import { SETTINGS, DEFAULTS, show, checkValue } from '../project/settings.js';
 import { overviewColumns } from './overview.js';
 import { pickerLines } from './model-picker.js';
@@ -102,7 +102,7 @@ export function update(state, key) {
   if (key === '?') return go(state, HELP);
   // Esc goes home to Chat; from Chat it goes to the threat model.
   // Esc closes the full-screen diagram before it leaves the tab.
-  if (key === 'escape' && !(state.tab === THREATS && isWide(state.tm))) return go(state, state.tab === CHAT ? THREATS : CHAT);
+  if (key === 'escape' && !(state.tab === THREATS && isWide(state.tm)) && !(state.tab === CODE && state.code.open)) return go(state, state.tab === CHAT ? THREATS : CHAT);
   if (state.tab === OVERVIEW) {
     const by = delta || (key === 'pageup' ? -10 : key === 'pagedown' ? 10 : 0);
     return by ? { ...state, scroll: Math.max(0, (state.scroll ?? 0) + by) } : state;
@@ -140,6 +140,7 @@ const KEYS = [['click', 'open a tab, or pick a threat, file or finding'], ['Shif
   ['TICKETS', 'e edit, s status, u reopen, f false alarm, o open code'], ['THREATS', 'a real (makes a ticket), f false alarm, u undo'],
   ['Tab ← →', 'switch column'], ['< > =', 'narrow, widen or reset the column, or drag the line'], ['j k ↑ ↓', 'move or scroll the column'], ['wheel', 'move or scroll the column'],
   ['THREAT MODEL', '[ ] section, Enter follow, o open code, ⌫ back, e edit, n new, PgUp PgDn scroll'], ['', 's fix status, p copy fix, r review threat, x export plan'], ['DFD', '+ - zoom, h l move sideways, z full screen'], ['COMPONENTS', 'v or click: all, stateless, stateful'],
+  ['FINDING', 'click or Enter opens it, [ ] tab, n p next or previous, Esc back'],
   ['r', 'review the chosen file (SECURE CODE REVIEW), PgUp PgDn scroll code'], ['a', 'accept the finding'], ['f', 'mark as false positive'], ['u', 'undo your decision'],
   ['GRAPHS', 'v calls, imports or data flow, d depth, e export file, w export all, r rebuild'], ['ARTIFACTS', 't threats, c code, s SARIF, h chat'],
   ['Esc', 'stop a review, or back to Chat'], ['Ctrl+L', 'draw the screen again'], ['q', 'quit'],
@@ -282,19 +283,21 @@ export function frame(state, cols, rowCount) {
   const three = narrow ? [w, w, w] : columnsOf({ ...state, tab: state.tab === ARTIFACTS ? THREATS : state.tab }, cols);
   const column = state.tab === CODE ? visualColumn(state.code.column) : PANEL[state.tab] ? state[PANEL[state.tab]].column : state.column;
   const big = state.tab === THREATS && isWide(state.tm); // the diagram alone on the screen
-  const shown = big ? [1] : [CHAT, TICKETS, PREFS, HELP].includes(state.tab) ? [0] : narrow ? [state.tab === OVERVIEW ? 0 : column] : [0, 1, 2];
+  const finding = state.tab === CODE && state.code.open; // one finding alone on the screen
+  const shown = finding ? [0] : big ? [1] : [CHAT, TICKETS, PREFS, HELP].includes(state.tab) ? [0] : narrow ? [state.tab === OVERVIEW ? 0 : column] : [0, 1, 2];
   if (state.tab === ARTIFACTS && !narrow) shown.pop();
-  const widths = big || [CHAT, TICKETS, PREFS, HELP].includes(state.tab) ? [w] : state.tab === ARTIFACTS && !narrow ? columnsOf(state, cols) : shown.map((c) => three[c]);
+  const widths = finding || big || [CHAT, TICKETS, PREFS, HELP].includes(state.tab) ? [w] : state.tab === ARTIFACTS && !narrow ? columnsOf(state, cols) : shown.map((c) => three[c]);
 
-  // SETTINGS has its own row of sections under the tabs.
-  const sections = state.tab === PREFS ? prefBar(state.pref, state.integrations) : null;
+  // SETTINGS and an open finding have their own row of tabs under the main one.
+  const sections = state.tab === PREFS ? prefBar(state.pref, state.integrations) : finding ? pageBar(state.code) : null;
   const height = rowCount - (sections ? 10 : state.tab === THREATS ? 14 : [CODE, GRAPHS, ARTIFACTS].includes(state.tab) ? 9 : 8);
   const list = rows(state.data);
   let blocks;
   let code;
   const compact = state.settings.spacing === 'compact';
   if (state.tab === GRAPHS) state.data.flaggedFiles = () => worstByFile(state.data);
-  if (PANEL[state.tab]) {
+  if (finding) blocks = [findingLines(state.data, state.code, w - 2, height)];
+  else if (PANEL[state.tab]) {
     if (state.tab === THREATS) code = modelColumns(state.data, state.tm, big ? [w, w, w] : three, height, w, state.tick, compact);
     else if (state.tab === CODE) code = codeColumns(state.data, state.code, three, height, state.tick, compact);
     else if (state.tab === GRAPHS) code = graphColumns(state.data, state.graphs, three, height);
@@ -362,7 +365,7 @@ export function frame(state, cols, rowCount) {
     out.push([bar, ...shown.flatMap((_, c) => [...fit([[' ', ''], ...(blocks[c][i] ?? [])], widths[c]), after(c)])]);
   }
   out.push(rule('├', '┴', '┤'),
-    full(spread((state.flash ? [['✓', state.flash]] : state.picker ? [['↑↓', 'move'], ['Enter', 'choose'], ['Esc', 'cancel']] : state.edit ? [['Enter', 'save'], ['Esc', 'cancel'], ['Ctrl+U', 'clear']] : state.tab === TICKETS && state.tickets.form ? [['Enter', 'next / save'], ['↑↓', 'field'], ['← →', 'choose'], ['Ctrl+S', 'save'], ['Esc', 'cancel']] : state.tab === THREATS ? threatHints(state) : state.tab === PREFS && state.pref.section !== GENERAL ? prefHints(state.pref) : state.local && state.tab === CODE ? [['r', 'rescan'], ...HINTS[CODE].slice(1)] : HINTS[state.tab])
+    full(spread((state.flash ? [['✓', state.flash]] : state.picker ? [['↑↓', 'move'], ['Enter', 'choose'], ['Esc', 'cancel']] : state.edit ? [['Enter', 'save'], ['Esc', 'cancel'], ['Ctrl+U', 'clear']] : state.tab === TICKETS && state.tickets.form ? [['Enter', 'next / save'], ['↑↓', 'field'], ['← →', 'choose'], ['Ctrl+S', 'save'], ['Esc', 'cancel']] : state.tab === THREATS ? threatHints(state) : finding ? [['Esc', 'back'], ['[ ]', 'tab'], ['a', 'accept'], ['f', 'false+'], ['n/p', 'next'], ['j/k', 'scroll'], ['u', 'undo'], ['q', 'quit']] : state.tab === PREFS && state.pref.section !== GENERAL ? prefHints(state.pref) : state.local && state.tab === CODE ? [['r', 'rescan'], ...HINTS[CODE].slice(1)] : HINTS[state.tab])
       .reduce((kept, [k, d]) => (kept.room >= width(k) + width(d) + 3 ? { room: kept.room - width(k) - width(d) - 3, spans: [...kept.spans, [` ${k}`, 'tealBold'], [` ${d} `, 'dim']] } : { ...kept, room: 0 }), { room: w - width(state.settings.session) - (state.usage ? 30 : 4), spans: [] }).spans, [...(state.usage ? [[` ctx ${short(state.usage.context)}${state.usage.window ? `/${short(state.usage.window)}` : ''} · ${short(state.usage.tokens)} tokens `, 'dim']] : []), [` ◈ ${state.settings.session} `, 'purple']], w)),
     [['╰' + '─'.repeat(w) + '╯', 'frame']]);
   return out;
@@ -422,7 +425,9 @@ export function click(state, { x, y }, cols, rowCount) {
   if ('file' in target) return { ...state, code: { ...selectFile(state.data, state.code, target.file), column: 1 } };
   if ('node' in target) return { ...state, graphs: { ...selectNode(state.graphs, state.graphs.files.indexOf(target.node)), column: state.graphs.column } };
   if ('artifact' in target) return { ...state, art: { ...state.art, file: target.artifact, scroll: 0, column: 0 } };
-  if ('finding' in target) return { ...state, code: selectFinding(state.data, state.code, target.finding) };
+  if ('finding' in target) return { ...state, code: openFinding(selectFinding(state.data, state.code, target.finding)) };
+  if ('back' in target) return { ...state, code: openFinding(state.code, false) };
+  if ('page' in target) return { ...state, code: { ...state.code, page: target.page, view: null } };
   if ('found' in target) return { ...state, tm: { ...state.tm, finding: target.found, column: 1, scroll: 0 } };
   if ('section' in target) return { ...state, tm: setSection(state.tm, target.section) };
   if ('kind' in target) return { ...state, tm: setKind(state.tm, target.kind) };

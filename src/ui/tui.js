@@ -546,7 +546,7 @@ export function runTui(data, { mcp, onChange = () => {}, onCodeChange = () => {}
           return draw();
         }
         if (scanner && !report && key.name === 'r' && (state.tab === CODE || state.tab === THREATS)) return startScan(true);
-        const closing = !report && key.name === 'escape' && state.tab === THREATS && isWide(state.tm); // only the full screen
+        const closing = !report && key.name === 'escape' && ((state.tab === THREATS && isWide(state.tm)) || (state.tab === CODE && state.code.open)); // only what is open
         if (!report && key.name === 'escape' && scanning && state.tab !== CHAT && !closing) return scanning.abort();
         if (state.tab === CODE && !report && key.name === 'r') return startReview();
         if (state.tab === THREATS && !report && key.name === 'r') return reviewThreatNow();

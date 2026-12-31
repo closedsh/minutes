@@ -126,6 +126,8 @@ CodeQL runs its own queries. minutes then validates all findings:
 
 Press `a` to accept a finding. Press `f` to mark a false positive. Press `u` to undo.
 
+Click a finding, or press `Enter` on it, to see it on the whole screen. It has the tabs **CODE**, **DETAILS**, **DATA FLOW**, **FIX** and **VALIDATION**. Press `[` `]` to change the tab, `n` `p` for the next or previous finding, and `Esc` to go back.
+
 ## Overview
 
 The overview shows the risk of the project on one screen:

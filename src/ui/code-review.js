@@ -1,7 +1,7 @@
 // The SECURE CODE REVIEW tab: findings, then files and code, then details. No terminal access here.
 import { redact } from '../shared/redact.js';
 import { hashOf } from '../shared/hash.js';
-import { fit, wrap, inView } from './text.js';
+import { fit, wrap, inView, clean, width } from './text.js';
 import { highlight } from './highlight.js';
 import { markdown, isMarkdown } from './markdown.js';
 import { CALL } from '../scan/alerts.js';
@@ -9,8 +9,11 @@ import { CALL } from '../scan/alerts.js';
 const STATUS = { accepted: ['✓ accepted', 'green'], false_positive: ['✗ false positive', 'dim'], open: ['● open', 'amber'] };
 const SPIN = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏';
 
-// `column` is the focus: 0 findings, 1 files, 2 code, 3 details.
-export const newCodeReview = () => ({ file: null, pick: 0, column: 0, scroll: 0, detail: 0, busy: null, note: '' });
+// `column` is the focus: 0 findings, 1 files, 2 code, 3 details. `open` shows one finding on the whole
+// screen: `page` is its tab, and `view` its scroll, null until it has been moved.
+export const newCodeReview = () => ({ file: null, pick: 0, column: 0, scroll: 0, detail: 0, busy: null, note: '', open: false, page: 0, view: null });
+export const PAGES = ['CODE', 'DETAILS', 'DATA FLOW', 'FIX', 'VALIDATION'];
+export const openFinding = (code, open = true) => ({ ...code, open, page: 0, view: null });
 export const visualColumn = (focus) => [0, 1, 1, 2][focus];
 export const focusFor = (column) => [0, 1, 3][column];
 
@@ -68,7 +71,7 @@ export function openFile(data, code, file, title) {
   const at = (data.files ?? []).indexOf(file);
   if (at < 0) return { ...resolve(data, code), column: 0, note: `${file} is no longer in the repository.` };
   const pick = Math.max(0, findingsOf(data, file).findIndex((f) => f.title === title));
-  return jump(data, { ...code, file: at, pick, column: 2, note: '' });
+  return jump(data, { ...code, file: at, pick, column: 2, note: '', open: false });
 }
 
 // Returns the new { data, code }.
@@ -76,6 +79,17 @@ export function codeKey(data, before, key) {
   const code = resolve(data, before);
   const delta = key === 'up' || key === 'k' ? -1 : key === 'down' || key === 'j' ? 1 : 0;
   const same = (next) => ({ data, code: next });
+  if (code.open) {
+    const turn = key === ']' || key === 'tab' || key === 'right' ? 1 : key === '[' || key === 'left' ? -1 : 0;
+    if (turn) return same({ ...code, page: (code.page + turn + PAGES.length) % PAGES.length, view: null });
+    if (key === 'escape' || key === 'backspace') return same({ ...code, open: false });
+    const by = delta || (key === 'pageup' ? -10 : key === 'pagedown' || key === 'space' ? 10 : 0);
+    if (by) return same({ ...code, view: Math.max(0, (code.view ?? 0) + by) });
+    if (key === 'n' || key === 'p') {
+      const at = everyFinding(data).findIndex((f) => f.at.file === code.file && f.at.pick === code.pick);
+      return same({ ...selectFinding(data, code, at + (key === 'n' ? 1 : -1)), view: null });
+    }
+  } else if (key === 'return' && codeFinding(data, code)) return same(openFinding(code));
   if (key === 'tab' || key === 'right') return same({ ...code, column: (code.column + 1) % 4 });
   if (key === 'left') return same({ ...code, column: (code.column + 3) % 4 });
   if (key === 'pageup' || key === 'pagedown') return same({ ...code, scroll: Math.max(0, code.scroll + (key === 'pageup' ? -10 : 10)) });
@@ -234,6 +248,111 @@ export function codeColumns(data, code, widths, height, tick, compact = false) {
     titles,
     blocks: [left.slice((code.findTop = inView(code.findTop, from, to, height, left.length))), middle, right.slice(code.detail).map((spans) => fit(spans, w + 1))],
   };
+}
+
+// The tabs of the open finding, and which one is underlined.
+export function pageBar(code) {
+  const spans = [[' ', ''], ['‹ back', 'teal', { back: true }], ['    ', '']];
+  let at = width(spans.map(([t]) => t).join(''));
+  let under = [0, 0];
+  PAGES.forEach((name, i) => {
+    const on = i === code.page;
+    const label = `${on ? '▸' : ' '}${name} `;
+    if (on) under = [at, at + width(label)];
+    spans.push([label, on ? 'tealBold' : 'dim', { page: i }], ['   ', '']);
+    at += width(label) + 3;
+  });
+  return { bar: spans, under };
+}
+
+// Source lines, the long ones wrapped so that nothing is cut off.
+function source(lines, file, from, to, hot, w) {
+  const room = Math.max(10, w - 9);
+  const out = [];
+  for (let n = from; n <= Math.min(to, lines.length); n++) {
+    const text = [...clean(redact(lines[n - 1]).replace(/\t/g, '  '))];
+    const on = hot(n);
+    for (let i = 0; i === 0 || i < text.length; i += room) {
+      out.push([[i ? ' ' : on ? '▶' : ' ', on ? 'hotmark' : ''], [`${i ? '    ' : String(n).padStart(4)} │ `, on ? 'hotmark' : 'dim'], ...highlight(text.slice(i, i + room).join(''), file, on)]);
+    }
+  }
+  return out;
+}
+
+// One finding on the whole screen: what it is at the top, then the chosen tab.
+export function findingLines(data, code, w, height) {
+  Object.assign(code, resolve(data, code));
+  const file = current(data, code);
+  const f = file && codeFinding(data, code);
+  if (!f) return [[['No finding is chosen. Press Esc.', 'dim']]];
+  const read = (name) => {
+    try { return data.readFile(name); } catch { return null; }
+  };
+  const lines = read(file);
+  const all = everyFinding(data);
+  const at = all.findIndex((x) => x.at.file === code.file && x.at.pick === code.pick);
+  const [label, style] = STATUS[f.decision ?? 'open'];
+  const top = [
+    [[` ${f.severity.toUpperCase()} `, `${f.severity}Bar`], ['  ', ''], [f.title, 'bold']],
+    [[`${file}:${f.startLine}`, 'blue'], ['  ·  ', 'dim'], [label, style], [`  ·  finding ${at + 1} of ${all.length}`, 'dim']],
+    [],
+  ];
+
+  const body = [];
+  const para = (text, color = '') => body.push(...wrap(text, w).map((t) => [[t, color]]));
+  const head = (text, color = 'brand') => body.push(...(body.length ? [[]] : []), [[text, color]]);
+  const change = () => {
+    for (const [sign, text, color] of [['-', f.remediation?.before, 'critical'], ['+', f.remediation?.after, 'green']]) {
+      if (text) for (const line of text.split('\n')) para(`${sign} ${line}`, color);
+    }
+  };
+  // Where the CODE tab starts: a few lines above the finding.
+  let start = 0;
+  const page = PAGES[code.page];
+  if (page === 'CODE') {
+    if (lines) {
+      body.push(...source(lines, file, 1, lines.length, (n) => n >= f.startLine && n <= f.endLine, w));
+      const first = body.findIndex((row) => row[1][0].trim() === `${f.startLine} │`);
+      start = Math.max(0, first - 5);
+    } else para('The file cannot be read now.', 'critical');
+  } else if (page === 'DETAILS') {
+    head('WHY IT MATTERS');
+    para(f.why);
+    head('EVIDENCE', 'high');
+    para(f.evidence);
+    if (f.reach) { head('KNOWLEDGE GRAPH', 'teal'); para(f.reach); }
+    if (f.note) { head(f.by === 'codeql' ? 'CODEQL AND THE MODEL' : 'REASON', 'purple'); para(f.note); }
+  } else if (page === 'DATA FLOW') {
+    if (f.flow?.length) {
+      head('PATH OF THE DATA');
+      f.flow.forEach((step, i) => para(`${i ? '↓ ' : '● '}${step}`, i === f.flow.length - 1 ? 'critical' : 'amber'));
+    }
+    (f.path ?? []).forEach((step, i) => {
+      const name = i === 0 ? 'SOURCE' : i === f.path.length - 1 ? 'SINK' : `STEP ${i}`;
+      head(`${name}  ${step.file}:${step.line}`, name === 'SINK' ? 'critical' : 'teal');
+      const code_ = read(step.file);
+      if (code_) body.push(...source(code_, step.file, Math.max(1, step.line - 2), step.line + 2, (n) => n === step.line, w));
+    });
+    if (!body.length) para('No data flow was recorded for this finding.', 'dim');
+  } else if (page === 'FIX') {
+    head('SUGGESTED FIX', 'greenBold');
+    para(f.fix || 'No fix written.', f.fix ? 'green' : 'dim');
+    if (f.remediation?.before || f.remediation?.after) { head('CHANGE'); change(); }
+    if (f.remediation?.test) { head('HOW TO CHECK IT'); para(f.remediation.test); }
+  } else {
+    head('VALIDATION', f.verdict === 'confirmed' ? 'greenBold' : 'high');
+    if (f.taint) {
+      para(`${{ confirmed: 'TRUE POSITIVE', rejected: 'FALSE POSITIVE', unproven: 'NEEDS REVIEW' }[f.verdict]}, by the AI (it may be wrong).`);
+      para(`Source: ${f.taint.source} (${f.taint.control})`);
+      para(`Check on the path: ${f.taint.sanitizer || 'none'}`);
+      if (f.taint.proof) para(`Safe because of: ${f.taint.proof}`);
+    } else para(f.verdict === 'confirmed' ? 'Confirmed by the AI (it may be wrong).' : f.verdict ? 'Unproven: check this one yourself.' : 'Not validated. It comes from reading code, not from a test.');
+    if (f.also) para(`Found independently by ${f.also} too.`, 'green');
+  }
+
+  const rows = Math.max(1, height - top.length);
+  code.view = Math.min(code.view ?? start, Math.max(0, body.length - rows));
+  return [...top, ...body.slice(code.view, code.view + rows)];
 }
 
 export const demoCode = {
