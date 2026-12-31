@@ -1,6 +1,9 @@
+import { redteam, evidence } from '../src/scan/redteam.js';
+import { carry, fixes, pentestReport, redteamKey, newRedteam } from '../src/ui/redteam.js';
 import { ending } from '../src/ui/chat-view.js';
 import { CLASSES, classOf } from '../src/scan/classes.js';
-import { hunt, places, report } from '../src/scan/hunt.js';
+import { places, report } from '../src/scan/hunt.js';
+import { swarm, summary as swarmSummary } from '../src/scan/swarm.js';
 import { pieces, SMALL, LARGE } from '../src/scan/model-review.js';
 import { neighbours, behind } from '../src/scan/context.js';
 import { checkThreats } from '../src/scan/attack.js';
@@ -32,7 +35,7 @@ import { judge } from '../src/scan/alerts.js';
 import { createModelChat, withoutMarkers } from '../src/model/model.js';
 import { runTool } from '../src/model/tools.js';
 import { inView, paint } from '../src/ui/text.js';
-import { sizesByName, sizesByTab, dividerAt, dragDivider, sizeKey, columnsOf, redraw, render, update, initialState, click, frame, selectedText } from '../src/ui/view.js';
+import { sizesByName, sizesByTab, dividerAt, dragDivider, sizeKey, columnsOf, redraw, render, update, TABS, initialState, click, frame, selectedText } from '../src/ui/view.js';
 import { createMouse } from '../src/ui/mouse.js';
 import { redact } from '../src/shared/redact.js';
 import { addThreat } from '../src/model/add-threat.js';
@@ -253,8 +256,8 @@ test('chat is the default tab and Esc toggles to Review', () => {
 
 test('Shift+Tab cycles through every tab and back to Chat', () => {
   let state = initialState(demo);
-  const seen = [1, 2, 3, 4, 5, 6, 7, 8, 9].map(() => (state = update(state, 'shift-tab')).tab);
-  assert.deepEqual(seen, [1, 2, 3, 4, 5, 6, 7, 8, 0]);
+  const seen = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(() => (state = update(state, 'shift-tab')).tab);
+  assert.deepEqual(seen, [1, 2, 3, 4, 5, 6, 7, 8, 9, 0]);
 });
 
 test('settings change, save one key at a time and ignore bad values', () => {
@@ -1469,7 +1472,7 @@ test('chat suggests commands as you type "/"', () => {
   const type = (text) => { for (const ch of text) chatKey(chat, ch, {}); };
   const press = (name) => chatKey(chat, name === 'tab' ? '\t' : '', { name });
   type('/s');
-  assert.deepEqual(suggestions(chat).map((s) => s.label), ['/scan', '/skills', '/skill']);
+  assert.deepEqual(suggestions(chat).map((s) => s.label), ['/scan', '/skills', '/skill', '/swarm']);
   assert.match(chatLines(chat, 90, 24, { model: 'm' }).map((l) => l.map(([t]) => t).join('')).join('\n'), /▸ \/scan .*scan the folder[\s\S]*\/skill /);
   press('down');
   press('tab');
@@ -1742,17 +1745,45 @@ test('a hunt says what was vulnerable, safe and unsure, and saves only what stan
     : { verdict: prompt.includes('bug 4') ? 'rejected' : 'confirmed', reason: 'r' });
   const said = [];
   const stages = new Set();
-  const stats = await hunt({ ask, kind, files: ['app.py'], readLines, current: () => data, apply: (next) => { data = next; }, onEvent: (t) => said.push(t), onStep: (s) => stages.add(s.stage) });
+  const run = (more) => swarm({ ask, kinds: [kind], files: ['app.py'], readLines, current: () => data, apply: (next) => { data = next; }, ...more });
+  const board = await run({ onEvent: (t) => said.push(t), onStep: (s) => stages.add(s.lane) });
+  const stats = board.stats.ssrf;
   assert.match(said.join('\n'), /matched 4 place\(s\) in 1 file[\s\S]*app\.py: 2 vulnerable, 1 safe, 1 unsure[\s\S]*Validating 2[\s\S]*Kept "bug 1"/);
-  assert.deepEqual([...stages], ['judging', 'validating']);
+  assert.deepEqual([...stages], ['hunt', 'check']);
   assert.deepEqual(stats.vulnerable.map((v) => [v.line, v.verdict]), [[1, 'confirmed']]);
   assert.equal(stats.safe, 2); // one judged safe, one disproved by validation
   assert.deepEqual(stats.unsure.map((u) => u.line), [3]); // the model did not answer for it
   assert.deepEqual(data.codeResults['app.py'].findings.map((f) => [f.by, f.tag, f.startLine]), [['hunt', 'ssrf', 1]]);
   assert.match(report(kind, stats), /checked 4 place\(s\) in 1 file\(s\): 1 vulnerable, 0 already listed, 2 safe, 1 unsure/);
   // Run again: the same finding is not listed twice.
-  await hunt({ ask, kind, files: ['app.py'], readLines, current: () => data, apply: (next) => { data = next; } });
+  await run();
   assert.equal(data.codeResults['app.py'].findings.length, 1);
+});
+
+test('the swarm traces what was unsure, starts related hunters and merges one weakness', async () => {
+  const sources = { 'app.py': ['from files import read', 'open(read(request.args["n"]))', 'x.save(os.path.join(a, b))'], 'files.py': ['def read(n):', '    return open(n)'] };
+  const readLines = (f) => sources[f];
+  let data = { codeResults: {}, findings: [], entries: [], threats: [] };
+  const answer = (line, verdict) => ({ line, verdict, why: 'w', title: `bug ${line}`, fix: 'f', severity: 'high' });
+  const ask = async (prompt) => {
+    if (!prompt.includes('Judge each of these lines')) return { verdict: 'confirmed', reason: 'r' };
+    if (prompt.includes('Unrestricted file upload')) return { places: [answer('3', 'safe')] };
+    return { places: prompt.includes('review of app.py') ? [answer('2', 'vulnerable'), answer('3', 'safe')] : [answer('2', 'unsure')] };
+  };
+  const investigate = async (prompt) => (prompt.includes('Judge each') ? { places: [answer('2', 'vulnerable')] } : { verdict: 'confirmed', reason: 'r' });
+  const base = { ask, investigate, kinds: [classOf('path')], files: ['app.py', 'files.py'], readLines, current: () => data, apply: (next) => { data = next; } };
+  const said = [];
+  const board = await swarm({ ...base, follow: true, onEvent: (t) => said.push(t) });
+  assert.match(said.join('\n'), /Tracing 1 unsure[\s\S]*Traced files\.py:2: vulnerable[\s\S]*Merged app\.py:2/);
+  assert.match(said.join('\n'), /so a @upload hunter is started there too/);
+  assert.deepEqual([board.followed, board.merged], [['upload'], 1]);
+  assert.deepEqual(Object.values(data.codeResults).flatMap((r) => r.findings).map((f) => [f.startLine, /Also reached at app\.py:2/.test(f.why)]), [[2, true]]);
+  assert.match(swarmSummary(board), /1 vulnerable[\s\S]*1 merged/);
+
+  // Two findings stay two when the line does not call the other's function.
+  sources['app.py'][1] = 'open(request.args["n"])';
+  data = { codeResults: {}, findings: [], entries: [], threats: [] };
+  assert.equal((await swarm(base)).merged, 0);
 });
 
 test('the line after finished work says what it used and how long it took', () => {
@@ -1760,4 +1791,59 @@ test('the line after finished work says what it used and how long it took', () =
   assert.equal(ending('Stopped', 2000, 0), 'Stopped · no tokens used · 2s');
   const chat = { ...newChat(), log: [{ kind: 'done', text: ending('Finished', 1000, 10) }] };
   assert.match(chatLines(chat, 80, 20, { model: 'm' }).map((l) => l.map(([t]) => t).join('')).join('\n'), /✓ Finished · 10 tokens · 1s/);
+});
+
+test('a red team scenario says which steps a finding backs, and drops what touches no code', async () => {
+  const data = { findings: [], threats: [{ id: 'D-1', severity: 'high', title: 'a threat', description: 'd' }], entries: [{ name: 'POST /a', file: 'app.py', line: 2 }],
+    codeResults: { 'app.py': { findings: [{ title: 'SSRF', severity: 'high', startLine: 5, why: 'w' }, { title: 'dismissed', severity: 'high', startLine: 9, decision: 'false_positive' }] } } };
+  assert.deepEqual(evidence(data).map((x) => x.id), ['F1', 'E1', 'T1']);
+  const story = (title, steps) => ({ title, severity: 'critical', attacker: 'a', goal: 'g', impact: 'i', stopped_by: 's', test_steps: ['sign out and call it', 'read the log'], steps });
+  const scenarios = await redteam({ data, ask: async () => ({ scenarios: [story('real', [{ action: 'call it', evidence: 'E1' }, { action: 'reach inside', evidence: 'F1, F9' }, { action: 'guess', evidence: '' }]), story('air', [{ action: 'imagine', evidence: 'T1' }])] }) });
+  assert.deepEqual(scenarios.map((s) => s.title), ['real']);
+  assert.deepEqual(scenarios[0].steps.map((s) => [s.proven, s.refs.map((r) => r.id)]), [[false, ['E1']], [true, ['F1']], [false, []]]);
+  // One scenario is asked for per finding, different files first, so one bug is not told six ways.
+  const found = (file, ...titles) => ({ findings: titles.map((title, i) => ({ title, severity: 'high', startLine: i + 1, why: 'w' })) });
+  const asked = [];
+  const two = { findings: [], codeResults: { 'a.py': found('a.py', 'one', 'two', 'one'), 'b.py': found('b.py', 'three') }, readFile: () => ['the real code'] };
+  await redteam({ data: two, ask: async (prompt) => { asked.push(prompt); return {}; } });
+  assert.deepEqual(asked.map((p) => p.match(/scenario that uses (F\d+)/)[1]), ['F1', 'F4', 'F2']);
+  // Asked about one, it is given nothing unrelated to cite, and a story that leaves that one out is dropped.
+  assert.doesNotMatch(asked[0], /F4 \[/);
+  assert.match(asked[0], /1: the real code/);
+  const stray = await redteam({ data: two, ask: async () => ({ scenarios: [{ title: 'stray', severity: 'critical', steps: [{ action: 'x', evidence: 'F99' }] }] }) });
+  assert.deepEqual(stray, []);
+  await assert.rejects(redteam({ data: { findings: [], codeResults: {}, threats: data.threats }, ask: async () => ({}) }), /Run \/scan first/);
+
+  let state = update(initialState({ ...demo, redteam: { at: '2026-12-31T10:00:00Z', scenarios } }), '9');
+  assert.equal(TABS[state.tab], 'PENTEST');
+  const screen = render(state, 130, 70, { color: false }).join('\n');
+  assert.match(screen, /1 SCENARIO[\s\S]*1 of 3 steps cite a finding[\s\S]*assumed: nothing in the review shows this/);
+  assert.deepEqual(update(state, 'r').pending, { type: 'redteam' });
+  assert.match(render(update(initialState(demo), '9'), 80, 24, { color: false }).join('\n'), /PENTEST shows how the findings/);
+});
+
+test('PENTEST draws the chain, keeps what you tested, ranks fixes and writes a report', () => {
+  const ref = (line) => ({ id: `F${line}`, kind: 'finding', label: `bug ${line}`, file: 'app.py', line });
+  const entry = { id: 'E1', kind: 'entry', label: 'POST /a', file: 'app.py', line: 2 };
+  const scenario = (title, ...lines) => ({ title, severity: 'high', attacker: 'outsider', goal: 'g', impact: 'data lost', stoppedBy: 's', testSteps: ['one', 'two'], steps: [{ action: 'call', proven: false, refs: [entry] }, ...lines.map((n) => ({ action: `use ${n}`, proven: true, refs: [ref(n)] }))] });
+  const list = [scenario('A', 5, 9), scenario('B', 9)];
+  assert.deepEqual(fixes(list).map((f) => [f.line, f.stops.length]), [[9, 2], [5, 1]]);
+
+  let data = { ...demo, redteam: { at: '2026-12-31T10:00:00Z', scenarios: list } };
+  let view = newRedteam();
+  for (const key of ['t', 'v']) ({ data, view } = redteamKey(data, view, key));
+  assert.deepEqual([data.redteam.scenarios[0].done, data.redteam.scenarios[0].status], [['one'], 'yes']);
+  // Built again under other names: the result follows the places, and nothing tested is dropped.
+  const again = carry(data.redteam.scenarios, [scenario('A renamed', 5, 9), scenario('C', 7)]);
+  assert.deepEqual(again.map((s) => [s.title, s.status ?? 'todo']), [['A renamed', 'yes'], ['C', 'todo']]);
+  assert.deepEqual(carry(data.redteam.scenarios, [scenario('C', 7)]).map((s) => s.title), ['C', 'A']);
+
+  const state = update(initialState(data), '9');
+  for (const width of [170, 100, 60]) {
+    const screen = render(state, width, 60, { color: false }).join('\n');
+    assert.match(screen, /TESTED ▰▱ 1\/2[\s\S]*ATTACKER[\s\S]*✂ ①[\s\S]*BREAK THE CHAIN[\s\S]*☑ one/);
+  }
+  assert.match(render(update(state, 'f'), 130, 40, { color: false }).join('\n'), /BEST FIXES FIRST[\s\S]*bug 9[\s\S]*in 2 of 2 scenarios/);
+  assert.deepEqual(update(state, 'x').pending, { type: 'pentest-report' });
+  assert.match(pentestReport(data), /2 scenario\(s\), 1 tested, 1 reproduced[\s\S]*\| 1 \| bug 9 \| `app\.py:9` \| 2 \|[\s\S]*- \[x\] one/);
 });

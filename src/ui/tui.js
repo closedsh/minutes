@@ -1,13 +1,15 @@
 import { usage } from '../model/model.js';
 import readline from 'node:readline';
-import { TICKETS, sizesByName, sizesByTab, initialState, update, render, redraw, click, selectedFinding, editKey, selectedText, PREFS, dividerAt, dragDivider, sizeKey, CHAT, CODE, THREATS, GRAPHS } from './view.js';
+import { TICKETS, sizesByName, sizesByTab, initialState, update, render, redraw, click, selectedFinding, editKey, selectedText, PREFS, dividerAt, dragDivider, sizeKey, CHAT, CODE, THREATS, GRAPHS, REDTEAM } from './view.js';
+import { redteam } from '../scan/redteam.js';
 import { formKey, threatFor } from './threat-model.js';
 import { mergeReview } from '../scan/merge.js';
 import { remediationPlan } from './artifacts.js';
 import { hashOf } from '../shared/hash.js';
 import { chatKey, chatEvent, ending } from './chat-view.js';
 import { CLASSES, classOf } from '../scan/classes.js';
-import { hunt, places, report } from '../scan/hunt.js';
+import { places, report } from '../scan/hunt.js';
+import { swarm, summary, ROLES } from '../scan/swarm.js';
 import { taggable } from './code-review.js';
 import { words, mcpCommand, skillsCommand } from '../model/extensions.js';
 import { readServers, describeServer } from '../model/mcp.js';
@@ -21,6 +23,7 @@ import { codeqlSummary } from '../analysis/codeql.js';
 import { writeReports } from './artifacts.js';
 import { newCodeReview } from './code-review.js';
 import { newTickets, ticketFormKey } from './tickets.js';
+import { newRedteam, carry, pentestReport } from './redteam.js';
 import { newGraphs } from './graph-view.js';
 import { createMouse, MOUSE_ON, MOUSE_OFF } from './mouse.js';
 import { copyText } from './clipboard.js';
@@ -43,6 +46,8 @@ export function runTui(data, { mcp, onChange = () => {}, onCodeChange = () => {}
   let timer;
   let reviewing = null;
   let reviewTimer;
+  let attacking = null; // AbortController of the attack scenarios being built
+  let attackTimer;
   let stopScan = () => {};
   let stopGraph = () => {};
   let stopDatabase = () => {};
@@ -101,6 +106,8 @@ export function runTui(data, { mcp, onChange = () => {}, onCodeChange = () => {}
       stopDatabase();
       clearInterval(reviewTimer);
       reviewing?.abort();
+      clearInterval(attackTimer);
+      attacking?.abort();
       stdin.setRawMode(false);
       stdin.pause();
       stdout.write(MOUSE_OFF + '\x1b[?2004l' + '\x1b[?7h\x1b[?25h\x1b[?1049l');
@@ -172,7 +179,29 @@ export function runTui(data, { mcp, onChange = () => {}, onCodeChange = () => {}
       if (!restored) draw();
     };
     const log = (text, kind = 'note') => state.chat.log.push({ kind, text });
-    // /code: looks for one kind of bug at a time, and says what it looked at.
+    // A line in a live panel for each role of the swarm, as its jobs start.
+    const roleStep = (lanes, { lane: role, agent, done, file, doing, n, total }) => {
+      const lane = (lanes[role] ??= { state: 'waiting', pass: '', doing: '', n: 0, total: 0, agents: {} });
+      if (done) delete lane.agents[agent];
+      else lane.agents[agent] = { file, doing, since: Date.now() };
+      Object.assign(lane, { state: 'running', n, total, started: lane.started ?? Date.now() });
+      // The roles run in this order, so one that has no agents left is over when a later one starts.
+      const order = Object.keys(ROLES);
+      for (const earlier of order.slice(0, order.indexOf(role))) {
+        const l = lanes[earlier];
+        if (l && l.state === 'running' && !Object.keys(l.agents).length) Object.assign(l, { state: 'done', ended: Date.now() });
+      }
+    };
+    // What every swarm needs, whichever workflow started it.
+    const runSwarm = (prefs, signal, asked, options) => {
+      const ask = (prompt, schema, more) => scanner.ask(prompt, schema, more?.signal ?? signal, undefined, prefs);
+      const remembered = scanner.memory ? scanner.memory.remember(ask, scanner.model(prefs)) : ask;
+      const lessons = scanner.memory?.playbook?.() ?? '';
+      return swarm({ ask: (prompt, schema, more) => { asked(); return remembered(prompt, schema, more); }, investigate: scanner.investigator?.(prefs, asked),
+        files: state.data.files, readLines: scanner.readLines, agents: scanner.agents(prefs), signal, context: () => lessons,
+        current: () => state.data, apply: (next) => { keep(next); state = { ...state, data: next }; onData?.(next); draw(); }, ...options });
+    };
+    // /code and /swarm: hunters for the kinds named, or for every kind that applies.
     const startHunt = async ({ ids, path }) => {
       const view = state.chat;
       if (!scanner || scanner.blocked) {
@@ -185,44 +214,29 @@ export function runTui(data, { mcp, onChange = () => {}, onCodeChange = () => {}
       timer = setInterval(() => { state.tick++; draw(); }, 100);
       const [began, before, scanned] = [Date.now(), usage.tokens, Boolean(scanning)];
       let how = 'Finished';
-      await new Promise((r) => setImmediate(r));
       try {
         const files = scanner.files();
         state = { ...state, data: { ...state.data, files } };
-        const ask = (prompt, schema, options) => scanner.ask(prompt, schema, options?.signal ?? controller.signal, undefined, prefs);
-        const remembered = scanner.memory ? scanner.memory.remember(ask, scanner.model(prefs)) : ask;
-        const lessons = scanner.memory?.playbook?.() ?? '';
-        // What is going on, above the input: a lane for each kind of bug and a line for each agent.
-        const lanes = Object.fromEntries(ids.map((id) => [id, { state: 'waiting', pass: '', doing: '', n: 0, total: 0, agents: {} }]));
-        const sum = { places: 0, vulnerable: 0, safe: 0, unsure: 0 };
-        const hunting = { label: 'CODE HUNT', titles: Object.fromEntries(ids.map((id) => [id, `@${id}`])), lanes, started: began, prompts: 0, tally: [] };
-        const tally = () => { hunting.tally = [['   so far  ', 'dim'], [`${sum.places} places`, 'tealBold'], [`  ${sum.vulnerable} vulnerable`, 'high'], [`  ${sum.safe} safe`, 'green'], [`  ${sum.unsure} unsure`, 'amber']]; };
+        // What is going on, above the input: a lane for each role and a line for each agent.
+        const hunting = { label: ids ? 'CODE HUNT' : 'SWARM', titles: ROLES, lanes: {}, started: began, prompts: 0, tally: [] };
+        const tally = () => { hunting.tally = [['   ', ''], [`${(usage.tokens - before).toLocaleString('en-US')} tokens so far`, 'dim']]; };
         tally();
         state = { ...state, hunting };
-        const asked = () => { hunting.prompts++; };
-        for (const id of ids) {
-          const kind = classOf(id);
-          const lane = lanes[id];
-          Object.assign(lane, { state: 'running', started: Date.now(), doing: 'searching the code' });
-          view.log.push({ kind: 'tool', text: `code(@${id}${path ? ` ${path}` : ''})` });
-          draw();
-          await new Promise((r) => setImmediate(r));
-          const stats = await hunt({ ask: (prompt, schema, options) => { asked(); return remembered(prompt, schema, options); }, investigate: scanner.investigator?.(prefs, asked), kind, path, files, readLines: scanner.readLines, agents: scanner.agents(prefs), signal: controller.signal,
-            context: () => lessons, current: () => state.data,
-            apply: (next) => { keep(next); state = { ...state, data: next }; onData?.(next); draw(); },
-            onEvent: (text) => { view.log.push({ kind: 'result', text }); draw(); },
-            onStep: ({ stage, agent, done, file, doing, n, total }) => {
-              if (done) delete lane.agents[agent];
-              else lane.agents[agent] = { file, doing, since: Date.now() };
-              Object.assign(lane, { pass: stage, n, total });
-              draw();
-            } });
-          Object.assign(lane, { state: 'done', agents: {}, ended: Date.now() });
-          sum.places += stats.places; sum.vulnerable += stats.vulnerable?.length ?? 0; sum.safe += stats.safe; sum.unsure += stats.unsure.length;
-          tally();
-          view.log.push({ kind: 'assistant', text: report(kind, stats, path) });
-          draw();
+        view.log.push({ kind: 'tool', text: ids ? `code(${ids.map((id) => `@${id}`).join(' ')}${path ? ` ${path}` : ''})` : `swarm(${path})` });
+        draw();
+        await new Promise((r) => setImmediate(r));
+        const board = await runSwarm(prefs, controller.signal, () => { hunting.prompts++; tally(); }, {
+          ...(ids && { kinds: ids.map(classOf), follow: true }), chain: !ids, path,
+          onEvent: (text) => { view.log.push({ kind: 'result', text }); draw(); },
+          onStep: (s) => { roleStep(hunting.lanes, s); tally(); draw(); },
+        });
+        const nothing = { places: 0 };
+        for (const id of ids ?? Object.keys(board.stats)) {
+          const stats = board.stats[id] ?? nothing;
+          if (ids || stats.vulnerable.length || stats.unsure.length) view.log.push({ kind: 'assistant', text: report(classOf(id), stats, path) });
         }
+        for (const id of board.followed) view.log.push({ kind: 'assistant', text: report(classOf(id), board.stats[id], path) });
+        view.log.push({ kind: 'assistant', text: summary(board) });
       } catch (err) {
         how = controller.signal.aborted ? 'Stopped' : 'Failed';
         view.log.push(controller.signal.aborted ? { kind: 'note', text: 'Stopped. What it had found is kept.' } : { kind: 'error', text: err.message });
@@ -262,7 +276,7 @@ export function runTui(data, { mcp, onChange = () => {}, onCodeChange = () => {}
       await new Promise((r) => setImmediate(r));
       try {
         const files = scanner.files();
-        state = { ...state, data: { ...state.data, files }, code: newCodeReview(), graphs: newGraphs(), tickets: newTickets() };
+        state = { ...state, data: { ...state.data, files }, code: newCodeReview(), graphs: newGraphs(), tickets: newTickets(), redteam: newRedteam() };
         // Progress: a lane of work for each part of the scan, each with its own agents.
         const progress = { steps: STEPS.length, prompts: 0, tokens: 0, started: Date.now(), limit: scanner.agents(prefs), found: {}, lanes: {} };
         for (const id of ['design', 'components', 'threats', 'review', ...(prefs.codeql ? ['codeql'] : [])]) progress.lanes[id] = { state: 'waiting', pass: '', doing: '', n: 0, total: 0, agents: {} };
@@ -306,6 +320,13 @@ export function runTui(data, { mcp, onChange = () => {}, onCodeChange = () => {}
             if (e.type === 'step') log(e.text, 'tool');
           },
         });
+        if (stats.files && prefs.swarm) {
+          log('Scan done. Sending the swarm over what it found.', 'tool');
+          const board = await runSwarm(prefs, controller.signal, prompt, { chain: true,
+            onEvent: (text) => log(text, 'result'),
+            onStep: (s) => { roleStep(progress.lanes, s); state = { ...state, scanning: `swarm · ${ROLES[s.lane].toLowerCase()}` }; draw(); } });
+          log(summary(board).replaceAll('**', ''), 'tool');
+        }
         if (stats.files) log('Mark real issues with a in SECURE CODE REVIEW or THREATS. They are listed in TICKETS.');
         log(stats.files ? `Scan finished. CodeQL alerts: ${stats.alerts}. AI review: ${stats.review.proposed} raised; validation confirmed ${stats.review.confirmed}, left ${stats.review.unproven} unproven, rejected ${stats.review.rejected}. Threats: ${stats.threats}.${stats.left ? ` ${stats.left} file(s) wait for the next scan.` : ''}` : 'No source files to scan.');
         if (!stats.analysed.length) log('CodeQL did not run, so the review is the model’s alone. Turn it on in SETTINGS and check it is installed.', 'error');
@@ -368,7 +389,7 @@ export function runTui(data, { mcp, onChange = () => {}, onCodeChange = () => {}
       if (changed('findings', 'codeResults')) unsaved.add('memory'); // decisions are remembered
       if (changed('findings', 'reviewed')) unsaved.add('findings');
       if (changed('codeResults')) unsaved.add('code');
-      if (changed('hld', 'dfd', 'boundaries', 'entries', 'exits', 'threats', 'actors', 'assets')) unsaved.add('model');
+      if (changed('hld', 'dfd', 'boundaries', 'entries', 'exits', 'threats', 'actors', 'assets', 'redteam')) unsaved.add('model');
       // A scan changes the results many times a second, so then they are written once a second.
       if (!scanning) write(data);
       else saving ??= setTimeout(flush, 1000);
@@ -395,6 +416,39 @@ export function runTui(data, { mcp, onChange = () => {}, onCodeChange = () => {}
       }
       clearInterval(reviewTimer);
       reviewing = null;
+      if (!restored) draw();
+    };
+    // PENTEST: scenarios from the results already saved.
+    const buildAttacks = async () => {
+      if (attacking) return;
+      const show = (more) => { state = { ...state, redteam: { ...state.redteam, ...more } }; };
+      if (!scanner || scanner.blocked) {
+        show({ note: scanner?.blocked ?? 'This is the demo, so no model is connected.' });
+        return draw();
+      }
+      const controller = (attacking = new AbortController());
+      const prefs = state.settings;
+      const [began, before] = [Date.now(), usage.tokens];
+      show({ busy: { doing: 'the model is chaining the findings, entry points and threats', since: began }, note: '' });
+      attackTimer = setInterval(() => { state.tick++; draw(); }, 100);
+      draw();
+      let how = 'Finished';
+      let why = '';
+      try {
+        const ask = (prompt, schema) => scanner.ask(prompt, schema, controller.signal, undefined, prefs);
+        const scenarios = await redteam({ ask, data: state.data, signal: controller.signal });
+        if (scenarios.length) {
+          const next = { ...state.data, redteam: { at: new Date().toISOString(), scenarios: carry(state.data.redteam?.scenarios, scenarios) } };
+          keep(next);
+          state = { ...state, data: next, redteam: { ...state.redteam, pick: 0, scroll: 0 } };
+        } else why = 'The model gave no scenario tied to the code, so nothing was changed. Press r to try again.';
+      } catch (err) {
+        how = controller.signal.aborted ? 'Stopped' : 'Failed';
+        why = controller.signal.aborted ? '' : err.message;
+      }
+      clearInterval(attackTimer);
+      attacking = null;
+      show({ busy: null, note: `${why ? `${why} ` : ''}${ending(how, Date.now() - began, usage.tokens - before, Boolean(scanning))}` });
       if (!restored) draw();
     };
     const runTest = async () => {
@@ -429,6 +483,12 @@ export function runTui(data, { mcp, onChange = () => {}, onCodeChange = () => {}
       if (action.type === 'models') loadModels();
       if (action.type === 'pick') choose(action.name);
       if (action.type === 'test') runTest();
+      if (action.type === 'redteam') buildAttacks();
+      if (action.type === 'pentest-report') {
+        let said;
+        try { said = `Saved ${state.data.artifacts.write('pentest-report', 'md', pentestReport(state.data))} (see ARTIFACTS).`; } catch (err) { said = err.message; }
+        state = { ...state, redteam: { ...state.redteam, note: said } };
+      }
       if (action.type === 'copy') copyText(action.text, (s) => stdout.write(s));
       if (action.type === 'export') {
         try {
@@ -635,6 +695,7 @@ export function runTui(data, { mcp, onChange = () => {}, onCodeChange = () => {}
         }
         if (scanner && !report && key.name === 'r' && (state.tab === CODE || state.tab === THREATS)) return startScan(true);
         const closing = !report && key.name === 'escape' && ((state.tab === THREATS && isWide(state.tm)) || (state.tab === CODE && state.code.open)); // only what is open
+        if (!report && key.name === 'escape' && attacking && state.tab === REDTEAM) return attacking.abort();
         if (!report && key.name === 'escape' && scanning && state.tab !== CHAT && !closing) return scanning.abort();
         if (state.tab === CODE && !report && key.name === 'r') return startReview();
         if (state.tab === THREATS && !report && key.name === 'r') return reviewThreatNow();

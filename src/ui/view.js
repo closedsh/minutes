@@ -13,12 +13,13 @@ import { overviewColumns } from './overview.js';
 import { pickerLines } from './model-picker.js';
 import { clean } from './text.js';
 import { newTickets, ticketKey, ticketLines } from './tickets.js';
+import { newRedteam, redteamKey, redteamLines, tick } from './redteam.js';
 import { newPref, prefKey, prefBar, prefLines, prefHints, setPrefSection, GENERAL } from './integrations.js';
 
-export const TABS = ['CHAT', 'TICKETS', 'THREAT MODEL', 'SECURE CODE REVIEW', 'GRAPHS', 'ARTIFACTS', 'OVERVIEW', 'SETTINGS', 'HELP'];
-export const [CHAT, TICKETS, THREATS, CODE, GRAPHS, ARTIFACTS, OVERVIEW, PREFS, HELP] = TABS.keys();
-const SHORT_TABS = ['CHAT', 'TICKET', 'THREAT', 'CODE', 'GRAPH', 'FILES', 'STATS', 'SET', 'HELP'];
-const TINY_TABS = ['CHAT', 'TKT', 'THR', 'CODE', 'GRF', 'ART', 'STAT', 'SET', '?'];
+export const TABS = ['CHAT', 'TICKETS', 'THREAT MODEL', 'SECURE CODE REVIEW', 'GRAPHS', 'ARTIFACTS', 'OVERVIEW', 'SETTINGS', 'PENTEST', 'HELP'];
+export const [CHAT, TICKETS, THREATS, CODE, GRAPHS, ARTIFACTS, OVERVIEW, PREFS, REDTEAM, HELP] = TABS.keys();
+const SHORT_TABS = ['CHAT', 'TICKET', 'THREAT', 'CODE', 'GRAPH', 'FILES', 'STATS', 'SET', 'PEN', 'HELP'];
+const TINY_TABS = ['CHAT', 'TKT', 'THR', 'CODE', 'GRF', 'ART', 'STAT', 'SET', 'PEN', '?'];
 // Tabs that keep their own column focus, and where.
 const PANEL = { [THREATS]: 'tm', [CODE]: 'code', [GRAPHS]: 'graphs', [ARTIFACTS]: 'art' };
 
@@ -50,7 +51,7 @@ export function rows({ threats, findings, reviewed }) {
 }
 
 export function initialState(data) {
-  return { data, tab: CHAT, column: 0, pending: null, chat: newChat(), settings: { ...DEFAULTS }, setting: 0, edit: null, model: 'demo, no model connected', tick: 0, code: newCodeReview(), graphs: newGraphs(), art: newArtifacts(), sizes: {}, last: THREATS, tm: newModel(), pref: newPref(), tickets: newTickets(), integrations: { servers: [], skills: [] } };
+  return { data, tab: CHAT, column: 0, pending: null, chat: newChat(), settings: { ...DEFAULTS }, setting: 0, edit: null, model: 'demo, no model connected', tick: 0, code: newCodeReview(), graphs: newGraphs(), art: newArtifacts(), sizes: {}, last: THREATS, tm: newModel(), pref: newPref(), tickets: newTickets(), redteam: newRedteam(), integrations: { servers: [], skills: [] } };
 }
 
 // Moves a choice to its next or previous value, or starts typing into a text setting.
@@ -112,6 +113,11 @@ export function update(state, key) {
     const { data, view, open } = ticketKey(state.data, state.tickets, key);
     return open ? openCode({ ...state, data, tickets: view }, open) : { ...state, data, tickets: view };
   }
+  if (state.tab === REDTEAM) {
+    const { data, view, open, run, report } = redteamKey(state.data, state.redteam, key);
+    if (open) return openCode({ ...state, redteam: view }, open);
+    return { ...state, data, redteam: view, pending: run ? { type: 'redteam' } : report ? { type: 'pentest-report' } : null };
+  }
   if (state.tab === CODE) return { ...state, ...codeKey(state.data, state.code, key) };
   if (state.tab === GRAPHS) return { ...state, graphs: graphKey(state.data, state.graphs, key) };
   if (state.tab === ARTIFACTS) return { ...state, art: artifactKey(state.data, state.art, key, state.chat.log) };
@@ -138,6 +144,7 @@ const heading = (text, style = 'tealBold') => [[text, style]];
 const para = (text, w, style = '') => wrap(text, w).map((t) => [[t, style]]);
 
 const KEYS = [['click', 'open a tab, or pick a threat, file or finding'], ['Shift+Tab', 'next tab, from anywhere'], ['1 to 9', 'jump to a tab, outside Chat'],
+  ['PENTEST', 'r build, j k pick, space more, t tick a test step, v reproduced or not'], ['', 'f best fixes, x save report, o open code, Esc stop'],
   ['TICKETS', 'e edit, s status, u reopen, f false alarm, o open code'], ['THREATS', 'a real (makes a ticket), f false alarm, u undo'],
   ['Tab ← →', 'switch column'], ['< > =', 'narrow, widen or reset the column, or drag the line'], ['j k ↑ ↓', 'move or scroll the column'], ['wheel', 'move or scroll the column'],
   ['THREAT MODEL', '[ ] section, Enter follow, o open code, ⌫ back, e edit, n new, PgUp PgDn scroll'], ['', 's fix status, p copy fix, r review threat, x export plan'], ['DFD', '+ - zoom, h l move sideways, z full screen'], ['COMPONENTS', 'v or click: all, stateless, stateful'],
@@ -145,7 +152,7 @@ const KEYS = [['click', 'open a tab, or pick a threat, file or finding'], ['Shif
   ['r', 'review the chosen file (SECURE CODE REVIEW), PgUp PgDn scroll code'], ['a', 'accept the finding'], ['f', 'mark as false positive'], ['u', 'undo your decision'],
   ['GRAPHS', 'v calls, imports or data flow, d depth, e export file, w export all, r rebuild'], ['ARTIFACTS', 't threats, c code, s SARIF, h chat'],
   ['Esc', 'stop a review, or back to Chat'], ['Ctrl+L', 'draw the screen again'], ['q', 'quit'],
-  ['In Settings', '[ ] section, j k pick, Enter or ← → change, or click'], ['', 'MCP servers and skills: n add, x remove, t test a server'], ['In Chat', '/code @name [folder] hunts one kind of bug (listed below)'], ['', '@ tags a finding, Enter send, Esc stop or leave, ↑ ↓ scroll, Ctrl+C quit']];
+  ['In Settings', '[ ] section, j k pick, Enter or ← → change, or click'], ['', 'MCP servers and skills: n add, x remove, t test a server'], ['In Chat', '/swarm [folder] sends every hunter; /code @name [folder] one (below)'], ['', '@ tags a finding, Enter send, Esc stop or leave, ↑ ↓ scroll, Ctrl+C quit']];
 
 const HINTS = [
   [['Enter', 'send'], ['Shift+Tab', 'next tab'], ['/help', 'commands'], ['↑↓', 'scroll'], ['Esc', 'stop or leave'], ['Ctrl+C', 'quit']],
@@ -156,6 +163,7 @@ const HINTS = [
   [['t c s h', 'make'], ['j/k', 'move'], ['Tab', 'preview'], ['⇧Tab', 'tabs'], ['q', 'quit']],
   [['j/k', 'scroll'], ['⇧Tab', 'next tab'], ['Esc', 'chat'], ['q', 'quit']],
   [['j/k', 'pick'], ['Enter ← →', 'change'], ['⇧Tab', 'next tab'], ['Esc', 'chat'], ['q', 'quit']],
+  [['r', 'build'], ['j/k', 'pick'], ['t', 'tick'], ['v', 'result'], ['f', 'best fix'], ['x', 'report'], ['o', 'code'], ['q', 'quit']],
   [['⇧Tab', 'next tab'], ['Esc', 'chat'], ['q', 'quit']],
 ];
 
@@ -285,9 +293,9 @@ export function frame(state, cols, rowCount) {
   const column = state.tab === CODE ? visualColumn(state.code.column) : PANEL[state.tab] ? state[PANEL[state.tab]].column : state.column;
   const big = state.tab === THREATS && isWide(state.tm); // the diagram alone on the screen
   const finding = state.tab === CODE && state.code.open; // one finding alone on the screen
-  const shown = finding ? [0] : big ? [1] : [CHAT, TICKETS, PREFS, HELP].includes(state.tab) ? [0] : narrow ? [state.tab === OVERVIEW ? 0 : column] : [0, 1, 2];
+  const shown = finding ? [0] : big ? [1] : [CHAT, TICKETS, PREFS, REDTEAM, HELP].includes(state.tab) ? [0] : narrow ? [state.tab === OVERVIEW ? 0 : column] : [0, 1, 2];
   if (state.tab === ARTIFACTS && !narrow) shown.pop();
-  const widths = finding || big || [CHAT, TICKETS, PREFS, HELP].includes(state.tab) ? [w] : state.tab === ARTIFACTS && !narrow ? columnsOf(state, cols) : shown.map((c) => three[c]);
+  const widths = finding || big || [CHAT, TICKETS, PREFS, REDTEAM, HELP].includes(state.tab) ? [w] : state.tab === ARTIFACTS && !narrow ? columnsOf(state, cols) : shown.map((c) => three[c]);
 
   // SETTINGS and an open finding have their own row of tabs under the main one.
   const sections = state.tab === PREFS ? prefBar(state.pref, state.integrations) : finding ? pageBar(state.code) : null;
@@ -306,6 +314,8 @@ export function frame(state, cols, rowCount) {
     blocks = shown.map((c) => code.blocks[c]);
   } else if (state.tab === CHAT) {
     blocks = [chatLines(state.chat, w - 1, height, state)];
+  } else if (state.tab === REDTEAM) {
+    blocks = [redteamLines(state.data, state.redteam, w - 2, height, state.tick)];
   } else if (state.tab === TICKETS) {
     blocks = [ticketLines(state.data, state.tickets, w - 2, height, state.sizes?.[TICKETS] && Math.round(state.sizes[TICKETS][0] * (cols - 4)))];
   } else if (state.tab === PREFS && state.picker) {
@@ -423,6 +433,8 @@ export function click(state, { x, y }, cols, rowCount) {
     else if (choice) state.chat.input = `${choice.text} `;
     return { ...state };
   }
+  if ('check' in target) return { ...state, data: tick(state.data, state.redteam.pick, target.check) };
+  if ('attack' in target) return { ...state, redteam: { ...state.redteam, pick: target.attack, scroll: 0 } };
   if ('ticket' in target) return { ...state, tickets: { ...state.tickets, ticket: target.ticket, scroll: 0, form: null } };
   if ('edit' in target) return update(state, 'e');
   if ('field' in target) return { ...state, tickets: { ...state.tickets, form: { ...state.tickets.form, at: target.field } } };

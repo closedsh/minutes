@@ -2,15 +2,16 @@
 import { fit, wrap, clean, width } from './text.js';
 import { markdown } from './markdown.js';
 import { CLASSES, classOf } from '../scan/classes.js';
+import { ROLES } from '../scan/swarm.js';
 
 export const newChat = () => ({ input: '', log: [], busy: false, scroll: 0, tokens: 0, pasting: false });
 
-const HELP = 'Ask about the code. Type @ to tag a finding. /finding <question> attaches the finding selected on Review. /scan scans the folder again. /code @ssrf [folder] hunts for one kind of bug; type /code and @ to pick. /clear starts over. /forget drops the scan memory. /mcp lists, adds and removes MCP servers. /skills does the same for skills, and /skill <name> <request> uses one. /rename <name> names the session. Esc stops a reply or goes back.';
+const HELP = 'Ask about the code. Type @ to tag a finding. /finding <question> attaches the finding selected on Review. /scan scans the folder again. /code @ssrf [folder] hunts for one kind of bug; type /code and @ to pick. /swarm sends every hunter that applies. /clear starts over. /forget drops the scan memory. /mcp lists, adds and removes MCP servers. /skills does the same for skills, and /skill <name> <request> uses one. /rename <name> names the session. Esc stops a reply or goes back.';
 
 // What can follow "/". `more` marks one that needs something typed after it.
 const COMMANDS = [
   ['/scan', 'scan the folder again'], ['/code', 'hunt for one kind of bug: @ssrf, @idor …', true], ['/finding', 'ask about the finding selected on Review'], ['/mcp', 'list, add and remove MCP servers'], ['/skills', 'list, add and remove skills'],
-  ['/skill', 'use one of your skills', true], ['/clear', 'start a new chat'], ['/forget', 'drop the scan memory'], ['/rename', 'name the session', true], ['/help', 'what you can do here'],
+  ['/skill', 'use one of your skills', true], ['/swarm', 'send every hunter that applies, then validate and chain'], ['/clear', 'start a new chat'], ['/forget', 'drop the scan memory'], ['/rename', 'name the session', true], ['/help', 'what you can do here'],
 ];
 const ACTIONS = {
   '/mcp': [['list', 'your servers and their tools'], ['add', '<name> <command or https address>', true], ['remove', '<name>', true]],
@@ -51,7 +52,7 @@ export function suggestions(chat) {
 }
 const picked = (chat, found) => Math.min(chat.pick ?? 0, found.length - 1);
 
-const SHOWN = 10; // every command, without scrolling
+const SHOWN = 11; // every command, without scrolling
 function suggestionLines(chat, w) {
   const found = suggestions(chat);
   if (!found.length) return [];
@@ -174,6 +175,10 @@ function submit(chat, finding) {
     return { clear: true };
   }
   if (command === '/forget') return { forget: true };
+  if (command === '/swarm') {
+    chat.log.push({ kind: 'user', text });
+    return { hunt: { ids: null, path: rest.filter(Boolean)[0] ?? '' } };
+  }
   if (command === '/mcp' || command === '/skills') return { extension: command.slice(1), rest: rest.join(' ') };
   if (command === '/help') {
     chat.log.push({ kind: 'note', text: HELP });
@@ -249,7 +254,7 @@ function entryLines({ kind, text }, w) {
 import { logoLines } from './logo.js';
 const SPIN = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏';
 
-export const LANES = { design: 'DESIGN', components: 'COMPONENTS', threats: 'THREAT MODEL', review: 'CODE REVIEW', codeql: 'CODEQL' };
+export const LANES = { design: 'DESIGN', components: 'COMPONENTS', threats: 'THREAT MODEL', review: 'CODE REVIEW', codeql: 'CODEQL', ...ROLES };
 const PER_LANE = 3; // agent lines shown under each lane
 
 export const took = (ms) => { const s = Math.max(0, Math.round(ms / 1000)); return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s`; };

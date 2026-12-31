@@ -63,6 +63,11 @@ async function main() {
     let latest = { ...data, files: repo.list() };
     const save = () => { persistModel(latest); persist(latest); persistCode(latest); };
     const stats = await runPipeline({ ask: (prompt, schema) => ask(prompt, schema, undefined, undefined, prefs), deep: Boolean(prefs.apiUrl), investigate: investigator({ repo, prefs }), model: idOf(prefs), agents: agentsOf(prefs), knowledge: buildKnowledge, memory: openMemory(repo.root), codeql: prefs.codeql ? (files, readLines, options) => analyzeCodeql(repo.root, files, readLines, options) : undefined, query: prefs.codeql ? (language, ql, files, readLines, options) => runQuery(repo.root, language, ql, files, readLines, options) : undefined, points: prefs.codeql ? (files, readLines, options) => findPoints(repo.root, files, readLines, options) : undefined, probe: prefs.codeql ? probeQuery : undefined, files: repo.list(), readLines: repo.readLines, current: () => latest, apply: (next) => { latest = next; save(); }, onStep: (s) => s.done || s.end || console.error(clean(`  step ${s.stage}/10 ${s.pass} ${s.agent ? `[agent ${s.agent}] ${s.file} ` : ''}· ${s.doing}`)), onEvent: (e) => e.type === 'step' && console.error(clean(e.text)) });
+    if (stats.files && prefs.swarm) {
+      const { swarm, summary } = await import('../src/scan/swarm.js');
+      const board = await swarm({ ask: (prompt, schema) => ask(prompt, schema, undefined, undefined, prefs), investigate: investigator({ repo, prefs }), files: latest.files, readLines: repo.readLines, agents: agentsOf(prefs), chain: true, current: () => latest, apply: (next) => { latest = next; save(); }, onEvent: (text) => console.error(clean(text)) });
+      console.error(clean(summary(board).replaceAll('**', '')));
+    }
     writeReports(latest);
     console.log(`${stats.files} file(s). CodeQL alerts ${stats.alerts}, AI review ${stats.review.proposed} raised, ${stats.review.confirmed} confirmed, ${stats.review.rejected} rejected, threats ${stats.threats}. Reports are in .harness/artifacts.`);
     if (!stats.analysed.length) console.log('CodeQL did not run, so the review is the model’s alone.');

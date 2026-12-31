@@ -14,6 +14,7 @@ export const SETTINGS = [
   { key: 'steps', label: 'Steps per reply', values: [10, 25, 50], help: 'How many rounds of file reading one chat reply, or one subagent, may take.' },
   { key: 'subagents', label: 'Subagents', values: [true, false], help: 'Lets chat hand separate tasks to helpers that run side by side. Each one uses its own tokens.' },
   { key: 'agents', label: 'Scan agents', values: ['auto', 1, 2, 4, 8], help: 'How many agents each part of a scan uses. Threats, AI review and CodeQL run side by side, with up to twice this many questions at once. auto is 4 with a proxy and 1 for the local model.' },
+  { key: 'swarm', label: 'Agent swarm', values: [true, false], help: 'After a scan, hunters for each kind of bug go over the code, what they raise is merged and validated, and the attack chains are built. Has no token limit, so it can use a lot on a large project; turn it off here if you want to stay on a budget.' },
   { key: 'codeql', label: 'CodeQL', values: [true, false], help: 'Builds a CodeQL database and runs its security queries in a scan. GitHub’s licence limits this on code that is not open source.' },
   { key: 'session', label: 'Session name', type: 'text', persist: false, help: 'Shown at the bottom. Lasts until you quit. /rename in Chat does the same.' },
   { key: 'bold', label: 'Bold text', values: [true, false], help: 'Off draws everything in the normal weight. The font and its size are set in your terminal.' },
@@ -24,7 +25,7 @@ export const SETTINGS = [
   { key: 'mouse', label: 'Mouse', values: [true, false], help: 'On: click, scroll, and drag to copy. Off: your terminal selects text itself.' },
 ];
 
-export const DEFAULTS = { model: 'claude-opus-5-6', customModel: '', apiUrl: '', apiKey: '', effort: 'high', steps: 25, subagents: true, agents: 'auto', codeql: true, session: 'untitled', color: true, mouse: true, bold: true, highlight: 'filled', accent: 'teal', spacing: 'comfortable' };
+export const DEFAULTS = { model: 'claude-opus-5-6', customModel: '', apiUrl: '', apiKey: '', effort: 'high', steps: 25, subagents: true, agents: 'auto', swarm: true, codeql: true, session: 'untitled', color: true, mouse: true, bold: true, highlight: 'filled', accent: 'teal', spacing: 'comfortable' };
 
 // Returns the value to store, or throws with a message for the user.
 export function checkValue(key, raw) {

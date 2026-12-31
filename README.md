@@ -141,6 +141,37 @@ In Chat, type `/code @` and pick a class, then name a folder if you want to narr
 
 The places come from a pattern search. Code that is written another way can be missed. The HELP tab lists all the classes.
 
+## Agent swarm
+
+Type `/swarm`, with a folder if you want to narrow it. A swarm also runs after each scan.
+
+The agents take jobs from one board, and what they find adds jobs to it:
+
+| Agent | What it does |
+|---|---|
+| Hunters | Judge the places for one kind of bug each. Only the kinds that your code can have are started. |
+| Tracer | Reads across files to settle what a hunter was unsure of. |
+| Merge | Joins a finding with the one in the function that its line calls. This is a rule in code, not a model. |
+| Skeptic | Tries to disprove each new finding. |
+| Chainer | Builds the attack scenarios on PENTEST. |
+
+The coordinator is ordinary code. There is no token limit, so a swarm runs until every job is done and can use a lot on a large project. Turn it off in SETTINGS if you want to stay on a budget. All agents only read your code.
+
+`/code` uses the same agents for the classes that you name.
+
+## PENTEST
+
+Press `9` for the PENTEST tab, then `r`. `minutes` takes up to six of the worst findings, from different files first, and asks the model how each could be used in an attack. It shows the model the code around the finding. Each scenario has a diagram, the finding that each step cites, the fixes that break the chain and a test plan. The model chooses the citations, so read a finding before you rely on the step.
+
+| Key | What it does |
+|---|---|
+| `t` | Ticks a step of the test plan. You can also click the step. |
+| `v` | Records reproduced, not reproduced or to test. |
+| `f` | Ranks the findings by how many chains rest on them. |
+| `x` | Saves a pentest report to ARTIFACTS. |
+
+Your results are kept when you build the scenarios again. You do the testing, on your own test copy. `minutes` runs nothing and sends nothing to any system.
+
 ## How the review checks itself
 
 With a proxy model, minutes uses these methods. The local model has too little room for the first two.
