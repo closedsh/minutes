@@ -40,6 +40,9 @@ function everyFinding(data) {
   return all;
 }
 
+// What "@" can tag in Chat, numbered as the findings are listed here.
+export const taggable = (data) => everyFinding(data).map(({ source, at, code, path, tag, threat, ...facts }, i) => ({ id: `F${i + 1}`, facts }));
+
 const current = (data, code) => data.files?.[code.file];
 export const codeFinding = (data, code) => findingsOf(data, current(data, code))[code.pick] ?? null;
 

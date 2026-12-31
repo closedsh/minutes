@@ -150,6 +150,8 @@ Press `v` to change between calls, imports and data flow.
 Ask questions about the code, for example *Which 5 files have the most lines?*
 Chat can count lines, list, search and read files, and look up the scan results. It cannot change your files or run them by itself.
 
+Type `@` to tag a finding. A list opens: type part of its title or file to narrow it, choose with `↑` `↓` and press `Enter`, or click it. The message then has a tag such as `@F2`, and the model receives that finding. You can tag up to three.
+
 To keep a risk that you talked about, ask for it: *add this threat*. Chat writes it to **THREAT MODEL** in the AWS threat grammar. If it knows the file and line, it also writes a finding to **SECURE CODE REVIEW**. Chat can add only when your message asks, and it cannot change or remove other results. Check what it adds.
 
 ![Chat](assets/02-chat.png)

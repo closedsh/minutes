@@ -2,7 +2,7 @@
 import { rangesOf, mark, textOf } from './selection.js';
 import { fit, spread, wrap, paint, width } from './text.js';
 import { highlight } from './highlight.js';
-import { newChat, chatLines } from './chat-view.js';
+import { newChat, chatLines, suggestions, tag } from './chat-view.js';
 import { newModel, modelKey, modelColumns, findingFor, follow, setSection, setPos, isWide, zoomBy, panBy, toggleWide, setKind } from './threat-model.js';
 import { newGraphs, graphKey, graphColumns, selectNode } from './graph-view.js';
 import { newArtifacts, artifactKey, artifactColumns, allFindings } from './artifacts.js';
@@ -144,7 +144,7 @@ const KEYS = [['click', 'open a tab, or pick a threat, file or finding'], ['Shif
   ['r', 'review the chosen file (SECURE CODE REVIEW), PgUp PgDn scroll code'], ['a', 'accept the finding'], ['f', 'mark as false positive'], ['u', 'undo your decision'],
   ['GRAPHS', 'v calls, imports or data flow, d depth, e export file, w export all, r rebuild'], ['ARTIFACTS', 't threats, c code, s SARIF, h chat'],
   ['Esc', 'stop a review, or back to Chat'], ['Ctrl+L', 'draw the screen again'], ['q', 'quit'],
-  ['In Settings', '[ ] section, j k pick, Enter or ← → change, or click'], ['', 'MCP servers and skills: n add, x remove, t test a server'], ['In Chat', 'Enter send, Esc stop or leave, ↑ ↓ scroll, Ctrl+C quit']];
+  ['In Settings', '[ ] section, j k pick, Enter or ← → change, or click'], ['', 'MCP servers and skills: n add, x remove, t test a server'], ['In Chat', '@ tags a finding, Enter send, Esc stop or leave, ↑ ↓ scroll, Ctrl+C quit']];
 
 const HINTS = [
   [['Enter', 'send'], ['Shift+Tab', 'next tab'], ['/help', 'commands'], ['↑↓', 'scroll'], ['Esc', 'stop or leave'], ['Ctrl+C', 'quit']],
@@ -412,6 +412,12 @@ export function click(state, { x, y }, cols, rowCount) {
   if (state.edit) state = { ...state, edit: null };
   if (state.tm.form) return state;
   if ('tab' in target) return go(state, target.tab);
+  if ('suggest' in target) {
+    const choice = suggestions(state.chat)[target.suggest];
+    if (choice?.mention) tag(state.chat, choice);
+    else if (choice) state.chat.input = `${choice.text} `;
+    return { ...state };
+  }
   if ('ticket' in target) return { ...state, tickets: { ...state.tickets, ticket: target.ticket, scroll: 0, form: null } };
   if ('edit' in target) return update(state, 'e');
   if ('field' in target) return { ...state, tickets: { ...state.tickets, form: { ...state.tickets.form, at: target.field } } };

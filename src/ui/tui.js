@@ -6,6 +6,7 @@ import { mergeReview } from '../scan/merge.js';
 import { remediationPlan } from './artifacts.js';
 import { hashOf } from '../shared/hash.js';
 import { chatKey, chatEvent } from './chat-view.js';
+import { taggable } from './code-review.js';
 import { words, mcpCommand, skillsCommand } from '../model/extensions.js';
 import { readServers, describeServer } from '../model/mcp.js';
 import { listSkills } from '../model/skills.js';
@@ -447,6 +448,7 @@ export function runTui(data, { mcp, onChange = () => {}, onCodeChange = () => {}
     const onChatKey = (ch, key) => {
       // Read when a command is started, so the names offered are current.
       if (ch === '/' && mcp) state.chat.skills = listSkills();
+      if (ch === '@' || state.chat.input.includes('@')) state.chat.finds = taggable(state.data);
       const action = chatKey(state.chat, ch, key, selectedFinding(state));
       if (action?.scan) startScan(true);
       else if (action === 'stop') running?.abort();

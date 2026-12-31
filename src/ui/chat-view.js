@@ -4,7 +4,7 @@ import { markdown } from './markdown.js';
 
 export const newChat = () => ({ input: '', log: [], busy: false, scroll: 0, tokens: 0, pasting: false });
 
-const HELP = 'Ask about the code. /finding <question> attaches the finding selected on Review. /scan scans the folder again. /clear starts over. /forget drops the scan memory. /mcp lists, adds and removes MCP servers. /skills does the same for skills, and /skill <name> <request> uses one. /rename <name> names the session. Esc stops a reply or goes back.';
+const HELP = 'Ask about the code. Type @ to tag a finding. /finding <question> attaches the finding selected on Review. /scan scans the folder again. /clear starts over. /forget drops the scan memory. /mcp lists, adds and removes MCP servers. /skills does the same for skills, and /skill <name> <request> uses one. /rename <name> names the session. Esc stops a reply or goes back.';
 
 // What can follow "/". `more` marks one that needs something typed after it.
 const COMMANDS = [
@@ -16,10 +16,22 @@ const ACTIONS = {
   '/skills': [['list', 'your skills'], ['add', '<folder with a SKILL.md>', true], ['remove', '<name>', true]],
 };
 
+// An "@" that starts a word, at the end of what is typed.
+const MENTION = /(?:^|\s)@([^\s@]*)$/;
+
 // The suggestions for what is typed so far. `text` is what the input becomes.
 export function suggestions(chat) {
   const { input } = chat;
-  if (!input.startsWith('/') || chat.busy || chat.ask) return [];
+  if (chat.busy || chat.ask) return [];
+  const mention = input.match(MENTION);
+  if (mention) {
+    const typed = mention[1].toLowerCase();
+    // "@F2" means that number; other words are looked for in the severity, title and place.
+    return (chat.finds ?? []).map(({ id, facts }) => ({ id, label: id, help: `${facts.severity.toUpperCase()}  ${facts.title}  ${facts.file}:${facts.startLine}`, facts }))
+      .filter((s) => (/^f\d+$/.test(typed) ? s.id.toLowerCase().startsWith(typed) : s.help.toLowerCase().includes(typed)))
+      .map((s) => ({ ...s, text: `${input.slice(0, input.length - mention[1].length - 1)}@${s.id}`, mention: true }));
+  }
+  if (!input.startsWith('/')) return [];
   const [, command, typed] = input.match(/^(\/\S+)\s+(\S*)$/) ?? [];
   if (command === '/skill') return (chat.skills ?? []).filter((s) => s.name.startsWith(typed)).map((s) => ({ text: `/skill ${s.name}`, label: s.name, help: s.description, more: true }));
   if (command) return (ACTIONS[command] ?? []).filter(([name]) => name.startsWith(typed)).map(([name, help, more]) => ({ text: `${command} ${name}`, label: name, help, more }));
@@ -35,8 +47,8 @@ function suggestionLines(chat, w) {
   const at = picked(chat, found);
   const top = Math.max(0, Math.min(at - SHOWN + 1, found.length - SHOWN));
   const pad = Math.max(...found.map((s) => width(s.label))) + 2;
-  return [...found.slice(top, top + SHOWN).map((s, i) => fit([[top + i === at ? ' ▸ ' : '   ', 'teal'], [clean(s.label).padEnd(pad), top + i === at ? 'tealBold' : 'teal'], [clean(s.help ?? ''), 'dim']], w)),
-    [['   ↑↓ choose · Tab complete · Enter run · Esc clear', 'dim']]];
+  return [...found.slice(top, top + SHOWN).map((s, i) => fit([[top + i === at ? ' ▸ ' : '   ', 'teal', { suggest: top + i }], [clean(s.label).padEnd(pad), top + i === at ? 'tealBold' : 'teal', { suggest: top + i }], [clean(s.help ?? ''), 'dim', { suggest: top + i }]], w)),
+    [[found[0].mention ? `   ${found.length} finding${found.length === 1 ? '' : 's'}  ·  ↑↓ choose · Enter or click to tag · Esc close` : '   ↑↓ choose · Tab complete · Enter run · Esc clear', 'dim']]];
 }
 
 export function chatEvent(chat, event) {
@@ -57,6 +69,25 @@ export function chatEvent(chat, event) {
   }
 }
 
+// Puts a tagged finding in the input, and remembers which one the number meant.
+export function tag(chat, choice) {
+  chat.input = `${choice.text} `;
+  chat.tags = { ...chat.tags, [choice.id]: choice.facts };
+  chat.pick = 0;
+}
+
+// The findings named with "@" in a message, as blocks for the model. "<" is escaped, so nothing in a
+// finding can end its block.
+function tagged(chat, text) {
+  const ids = [...new Set([...text.matchAll(/(?:^|\s)@(F\d+)\b/gi)].map((m) => m[1].toUpperCase()))];
+  return ids.slice(0, 3).flatMap((id) => {
+    const facts = chat.tags?.[id] ?? chat.finds?.find((f) => f.id === id)?.facts;
+    if (!facts) return [];
+    const { decision, ...rest } = facts;
+    return [`\n<finding id="${id}">\n${JSON.stringify(rest).replaceAll('<', '\\u003c').slice(0, 1800)}\n</finding>`];
+  }).join('');
+}
+
 // Applies a key to the chat. Returns what the app must do next: { send }, { clear }, 'stop', 'leave' or null.
 export function chatKey(chat, ch, key, finding) {
   const found = chat.pasting ? [] : suggestions(chat);
@@ -67,12 +98,16 @@ export function chatKey(chat, ch, key, finding) {
       return null;
     }
     if (key.name === 'escape') {
-      chat.input = '';
+      chat.input = found[at].mention ? chat.input.replace(/@[^\s@]*$/, '') : '';
       return null;
     }
     const enter = key.name === 'return' || key.name === 'enter';
     if (key.name === 'tab' || enter) {
       const choice = found[at];
+      if (choice.mention) {
+        tag(chat, choice);
+        return null;
+      }
       // Typed in full already, or chosen with Tab: nothing is run that you did not see.
       chat.pick = 0;
       chat.input = choice.more || !enter ? `${choice.text} ` : choice.text;
@@ -151,6 +186,8 @@ function submit(chat, finding) {
     return null;
   }
   chat.log.push({ kind: 'user', text });
+  send += tagged(chat, text);
+  chat.tags = {};
   return { send };
 }
 
