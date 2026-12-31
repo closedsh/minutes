@@ -22,7 +22,7 @@ import { listModels, listAddress } from '../src/model/model.js';
 import { pickerKey, openList, matches, fuzzy } from '../src/ui/model-picker.js';
 import { writeQueries, withHeader } from '../src/scan/write-queries.js';
 import { statementLines, topFor } from '../src/ui/threat-model.js';
-import { update as selfUpdate, newer, program, SOURCE } from '../src/project/update.js';
+import { update as selfUpdate, newer, program, SOURCE, VERSION_URL } from '../src/project/update.js';
 import { mergePoints, verifyPoints, handlerEnd } from '../src/scan/points.js';
 import { limited } from '../src/shared/pool.js';
 import { buildDfd } from '../src/scan/dfd.js';
@@ -1145,20 +1145,37 @@ test('update replaces an installed copy only when a newer one is published, and 
   fs.writeFileSync(path.join(dir, 'package.json'), '{"version":"1.0.0"}');
   const ran = [];
   const said = [];
-  const run = (bin, args) => (ran.push([path.basename(bin), ...args]), true);
+  // The install puts the new version in the folder, as npm would.
+  let next = null;
+  const run = (bin, args) => {
+    ran.push([path.basename(bin), ...args]);
+    if (args[0] === 'install' && next) fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ version: next }));
+    return true;
+  };
   const at = (version) => ({ dir, run, say: (t) => said.push(t), fetcher: async () => ({ ok: true, text: async () => JSON.stringify({ version }) }) });
   await selfUpdate(at('1.0.0'));
   assert.deepEqual([ran.length, said.at(-1)], [0, 'minutes 1.0.0 is up to date.']);
+  await assert.rejects(selfUpdate(at('1.1.0')), /still holds 1\.0\.0/); // npm said yes and changed nothing
+  ran.length = 0;
+  next = '1.1.0';
   await selfUpdate(at('1.1.0'));
-  assert.deepEqual(ran, [['npm', 'install', '-g', '--prefix', root, SOURCE]]);
+  assert.deepEqual(ran, [['npm', 'install', '-g', '--prefer-online', '--prefix', root, SOURCE]]);
+  assert.match(said.at(-1), /Updated to 1\.1\.0/);
+  // The second address answers when the first will not.
+  await selfUpdate({ ...at('1.1.0'), fetcher: async (url) => ({ ok: url !== VERSION_URL, status: 403, text: async () => '{"version":"1.1.0"}' }) });
+  assert.equal(said.at(-1), 'minutes 1.1.0 is up to date.');
   await assert.rejects(selfUpdate({ ...at('1.1.0'), fetcher: async () => ({ ok: false, status: 404 }) }), /could not check/);
   // A checkout with unsaved work is left alone.
   fs.mkdirSync(path.join(dir, '.git'));
   ran.length = 0;
-  await assert.rejects(selfUpdate({ ...at('2.0.0'), read: () => ' M src/a.js\n' }), /not committed/);
-  assert.equal(ran.length, 0);
+  await assert.rejects(selfUpdate({ ...at('2.0.0'), read: (bin, args) => (args[0] === 'rev-list' ? '2\n' : ' M src/a.js\n') }), /not committed/);
+  assert.deepEqual(ran, [['git', 'fetch', '--quiet']]);
+  // With nothing to pull, unsaved work does not matter.
+  await selfUpdate({ ...at('2.0.0'), read: (bin, args) => (args[0] === 'rev-list' ? '0\n' : ' M src/a.js\n') });
+  assert.equal(said.at(-1), 'Already up to date.');
+  ran.length = 0;
   await selfUpdate({ ...at('2.0.0'), read: (bin, args) => (args[0] === 'status' ? '' : 'abc\n') });
-  assert.deepEqual(ran, [['git', 'pull', '--ff-only']]);
+  assert.deepEqual(ran, [['git', 'fetch', '--quiet'], ['git', 'pull', '--ff-only']]);
   fs.rmSync(root, { recursive: true });
 });
 
