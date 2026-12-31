@@ -32,7 +32,7 @@ import { buildDfd } from '../src/scan/dfd.js';
 import { agentsIn } from '../src/ui/chat-view.js';
 import { listComponents } from '../src/scan/components.js';
 import { judge } from '../src/scan/alerts.js';
-import { createModelChat, withoutMarkers } from '../src/model/model.js';
+import { createModelChat, withoutMarkers, written } from '../src/model/model.js';
 import { runTool } from '../src/model/tools.js';
 import { inView, paint } from '../src/ui/text.js';
 import { sizesByName, sizesByTab, dividerAt, dragDivider, sizeKey, columnsOf, redraw, render, update, TABS, initialState, click, frame, selectedText } from '../src/ui/view.js';
@@ -1065,6 +1065,22 @@ test('tool markers leaked into a reply are not shown', () => {
   const run = (pieces) => { let out = ''; const say = withoutMarkers((t) => (out += t)); pieces.forEach(say); say.end(); return out; };
   assert.equal(run(['I will check.\n\n<', '｜DSML｜function_calls', '>more']), 'I will check.\n\n');
   assert.equal(run(['a <', 'b> and x <']), 'a <b> and x <');
+  // The XML tool-call form is hidden too, even when it arrives split across chunks.
+  assert.equal(run(['Let me search.\n', '<function', '_calls>\n<invoke name="search">']), 'Let me search.\n');
+  assert.equal(run(['ok <inv', 'oke name="x">…']), 'ok ');
+  assert.equal(run(['the <invalid> tag']), 'the <invalid> tag'); // a real "<inv…" that is not a marker still shows
+});
+
+test('a tool call the model writes as text is still made, so the task is not dropped', () => {
+  const tools = [{ function: { name: 'search' } }, { function: { name: 'read_file' } }];
+  const xml = 'Now let me search:\n<function_calls>\n<invoke name="search">\n<parameter name="text" string="true">questionIDs</parameter>\n<parameter name="match" string="true">controller</parameter>\n</invoke>\n</function_calls>';
+  assert.deepEqual(written(xml, tools), [{ id: 'call_0', name: 'search', args: { text: 'questionIDs', match: 'controller' } }]);
+  // Entities are decoded, several invokes are all caught, and an unknown tool is ignored.
+  const two = '<invoke name="search"><parameter name="text">a &lt; b</parameter></invoke><invoke name="nope"></invoke><invoke name="read_file"><parameter name="path">x.go</parameter></invoke>';
+  assert.deepEqual(written(two, tools).map((c) => [c.name, c.args]), [['search', { text: 'a < b' }], ['read_file', { path: 'x.go' }]]);
+  // The JSON form still works; plain prose is not a call.
+  assert.deepEqual(written('{"name":"search","arguments":{"text":"x"}}', tools), [{ id: 'call_0', name: 'search', args: { text: 'x' } }]);
+  assert.deepEqual(written('I could not find it.', tools), []);
 });
 
 test('bold, selection style, colour and spacing can be chosen', () => {
