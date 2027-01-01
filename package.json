@@ -1,7 +1,26 @@
 {
   "name": "@closedsh/minutes-harness",
-  "version": "0.75.2",
+  "version": "0.75.3",
   "description": "Threat model and secure code review harness with a three-column terminal screen",
+  "keywords": [
+    "security",
+    "threat-modeling",
+    "threat-model",
+    "stride",
+    "code-review",
+    "secure-code-review",
+    "sast",
+    "static-analysis",
+    "vulnerability",
+    "cve",
+    "codeql",
+    "appsec",
+    "llm",
+    "claude",
+    "cli",
+    "tui",
+    "terminal"
+  ],
   "type": "module",
   "bin": {
     "minutes": "bin/harness.js"
