@@ -71,10 +71,14 @@ export async function update({ dir = HOME_OF_APP, force = false, say = console.l
   // The copy that is running is the one replaced, wherever npm would install by default.
   const modules = path.dirname(dir);
   const prefix = path.basename(modules) === 'node_modules' && path.basename(path.dirname(modules)) === 'lib' ? ['--prefix', path.dirname(path.dirname(modules))] : [];
+  // main is the same URL every release, so npm keeps the first tarball's integrity in its cache and later
+  // rejects a new one with EINTEGRITY. A per-version query makes each release a distinct URL (codeload
+  // ignores the query and returns the same tarball), so npm caches it under its own key.
+  const source = `${SOURCE}?v=${latest}`;
   // Run from your home folder, so settings in the project you are standing in are not read.
-  if (!run(npm(), ['install', '-g', '--prefer-online', ...prefix, SOURCE], os.homedir())) throw new Error('npm could not install it. See the message above.');
+  if (!run(npm(), ['install', '-g', '--prefer-online', ...prefix, source], os.homedir())) throw new Error('npm could not install it. See the message above.');
   // What is there now is what counts, not that npm said it worked.
   const installed = versionIn(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'));
-  if (newer(latest, installed)) throw new Error(`npm finished, but ${dir} still holds ${installed}. Run "npm install -g ${SOURCE}" and check that "which minutes" points there.`);
+  if (newer(latest, installed)) throw new Error(`npm finished, but ${dir} still holds ${installed}. Run "npm install -g ${source}" and check that "which minutes" points there.`);
   say(`Updated to ${installed}. Restart any open minutes window.`);
 }

@@ -1180,7 +1180,7 @@ test('update replaces an installed copy only when a newer one is published, and 
   ran.length = 0;
   next = '1.1.0';
   await selfUpdate(at('1.1.0'));
-  assert.deepEqual(ran, [['npm', 'install', '-g', '--prefer-online', '--prefix', root, SOURCE]]);
+  assert.deepEqual(ran, [['npm', 'install', '-g', '--prefer-online', '--prefix', root, `${SOURCE}?v=1.1.0`]]); // per-version URL dodges npm's EINTEGRITY cache
   assert.match(said.at(-1), /Updated to 1\.1\.0/);
   // The second address answers when the first will not.
   await selfUpdate({ ...at('1.1.0'), fetcher: async (url) => ({ ok: url !== VERSION_URL, status: 403, text: async () => '{"version":"1.1.0"}' }) });
