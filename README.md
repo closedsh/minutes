@@ -340,6 +340,20 @@ To keep a risk that you talked about, ask for it: *add this threat*. Chat writes
 
 ![Chat](assets/02-chat.png)
 
+### More than one chat
+
+Chats open beside each other, like the tabs of a browser. Click `+` or press `Ctrl+T` to open one, click a tab to show it, and click `×` to close it. Each chat is a conversation of its own, and several can work at the same time. The scan results are shared.
+
+The mark on a tab shows what its chat is doing:
+
+| Mark | Meaning |
+|---|---|
+| `⠹` | It is working. |
+| `?` | It waits for you to allow an MCP tool. |
+| `●` | It finished while you were in another chat. |
+
+Closing a chat stops what it was doing. `/reopen` brings back the one you closed last. Chats are not saved when you quit.
+
 ### MCP servers
 
 Chat can use the tools of [MCP](https://modelcontextprotocol.io) servers. Add MCP servers and skills on the **SETTINGS** tab: press `]` for **MCP SERVERS** or **SKILLS**, then `n` to add, `x` to remove and `t` to test a server.
@@ -378,7 +392,10 @@ Type `/` in CHAT to see the commands. Use the arrow keys to choose, `Tab` to com
 | `/scan` | Scans the folder. |
 | `/finding <question>` | Asks about the selected finding. |
 | `/rename <name>` | Names the session. |
-| `/clear` | Starts a new chat. |
+| `/new [question]` | Opens another chat, and asks the question there. |
+| `/close` | Closes this chat. |
+| `/reopen` | Brings back the chat you closed last. |
+| `/clear` | Empties this chat. |
 | `/forget` | Deletes saved model answers. Your decisions stay. |
 | `/help` | Shows the commands. |
 
@@ -387,6 +404,10 @@ Type `/` in CHAT to see the commands. Use the arrow keys to choose, `Tab` to com
 | Key | Result |
 |---|---|
 | `Shift+Tab` | Opens the next tab. |
+| `Ctrl+T` | Opens a new chat, from any tab. |
+| `Ctrl+W` | Closes this chat. With something typed, it deletes the last word. |
+| `←` `→` | Shows the chat beside this one, if nothing is typed. `Ctrl+PgUp` and `Ctrl+PgDn` always do. |
+| `Alt+1` to `Alt+9` | Shows that chat. |
 | `Tab` | Moves to the next column. |
 | `<` `>` | Makes the column narrower or wider. |
 | `=` | Puts the usual column widths back. |
@@ -394,6 +415,8 @@ Type `/` in CHAT to see the commands. Use the arrow keys to choose, `Tab` to com
 | `Esc` | Stops a reply or goes back to Chat. |
 | `Ctrl+L` | Draws the screen again. |
 | `q` | Quits. In Chat, use `Ctrl+C`. |
+
+Some terminals keep a few of these keys for themselves. The mouse and the commands always work.
 
 You can also use the mouse. To copy text, drag across it. To change a column width, drag the line between the columns.
 

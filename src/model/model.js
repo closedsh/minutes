@@ -2,9 +2,11 @@
 // With a URL it is that LiteLLM proxy, AWS Bedrock, or anything else speaking the OpenAI chat format.
 import { fileContext, projectContext } from '../scan/context.js';
 import path from 'node:path';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { spawn } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { redact } from '../shared/redact.js';
+import { piecesOf } from '../shared/stream.js';
 import { TOOLS, runTool } from './tools.js';
 import { ADD_TOOL, addThreat, asksToAdd, MAX_ADDS } from './add-threat.js';
 import { listSkills, readSkill, skillFiles } from './skills.js';
@@ -74,10 +76,10 @@ async function startLocal(to) {
 }
 
 // Splits a streamed body into lines.
-async function* linesOf(body) {
+async function* linesOf(body, signal) {
   const decoder = new TextDecoder();
   let buffer = '';
-  for await (const chunk of body) {
+  for await (const chunk of piecesOf(body, signal)) {
     buffer += decoder.decode(chunk, { stream: true });
     const lines = buffer.split('\n');
     buffer = lines.pop();
@@ -97,6 +99,14 @@ export function closed(schema) {
 // its prompt and reply. Answers reused from memory cost nothing and are not counted.
 export const usage = { context: 0, window: 0, tokens: 0 };
 
+// What one piece of work uses, while others run beside it. `task` is given the count, which grows with
+// every answer it asks for.
+const counts = new AsyncLocalStorage();
+export function metered(task) {
+  const used = { tokens: 0 };
+  return counts.run(used, () => task(used));
+}
+
 const noSchema = new Set(); // proxies and models that refused a response format
 
 // Streams one reply. Returns the whole text and the tokens used.
@@ -109,6 +119,8 @@ export async function generate(messages, { prefs, signal, onText = () => {}, lim
   const count = () => {
     if (!tokens) return;
     Object.assign(usage, { context: tokens, window: to.proxy ? 0 : LOCAL_CONTEXT, tokens: usage.tokens + tokens });
+    const used = counts.getStore();
+    if (used) used.tokens += tokens;
   };
   if (to.proxy && !to.key && viaOf(to.base) === 'AWS Bedrock') {
     throw Object.assign(new Error('No Bedrock API key is saved. In SETTINGS choose Proxy key, paste the key, and press Enter.'), { status: 401 });
@@ -117,7 +129,7 @@ export async function generate(messages, { prefs, signal, onText = () => {}, lim
   if (!to.proxy) {
     await ensureLocal(to);
     const res = await call(to, '/api/chat', { signal, body: { model: to.model, keep_alive: KEEP, messages, stream: true, format, tools, options: { temperature, num_ctx: LOCAL_CONTEXT, num_predict: limit, repeat_penalty: format ? 1.1 : 1.15 } } });
-    for await (const line of linesOf(res.body)) {
+    for await (const line of linesOf(res.body, signal)) {
       if (!line) continue;
       const part = JSON.parse(line);
       if (part.error) throw new Error(`Ollama: ${part.error}`);
@@ -142,7 +154,7 @@ export async function generate(messages, { prefs, signal, onText = () => {}, lim
     res = await send(null); // the prompt spells out the shape too
     noSchema.add(idOf(prefs));
   }
-  for await (const line of linesOf(res.body)) {
+  for await (const line of linesOf(res.body, signal)) {
     if (!line.startsWith('data:')) continue;
     const data = line.slice(5).trim();
     if (data === '[DONE]') break;
@@ -356,8 +368,8 @@ async function allowed(onEvent, signal, target, args, always) {
 // What you typed, without the findings attached to it: their text must not ask for anything.
 const typedIn = (message) => message.replace(/<finding[^>]*>[\s\S]*?<\/finding>/g, '');
 
-export function createModelChat({ repo, getData, memory, mcp }) {
-  const always = new Set(); // MCP tools you allowed for the rest of the session
+// One conversation. `always` holds the MCP tools you allowed for the rest of the session, in any of them.
+export function createModelChat({ repo, getData, memory, mcp, always = new Set() }) {
   let history = [];
   function context(question) {
     const data = getData();

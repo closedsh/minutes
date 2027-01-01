@@ -4,14 +4,15 @@ import { markdown } from './markdown.js';
 import { CLASSES, classOf } from '../scan/classes.js';
 import { ROLES } from '../scan/swarm.js';
 
-export const newChat = () => ({ input: '', log: [], busy: false, scroll: 0, tokens: 0, pasting: false });
+// `name` is what its tab says until you ask something, and `unread` marks work that ended out of sight.
+export const newChat = () => ({ input: '', log: [], busy: false, scroll: 0, tokens: 0, pasting: false, cutAt: 0, hunting: null, name: '', unread: false });
 
-const HELP = 'Ask about the code. Type @ to tag a finding. /finding <question> attaches the finding selected on Review. /scan scans the folder again. /code @ssrf [folder] hunts for one kind of bug; type /code and @ to pick. /swarm sends every hunter that applies. /cve checks your dependencies for known CVEs (via OSV), or /cve CVE-2021-23337 looks one up. /reach traces which findings are reachable from an entry point. /lessons shows what minutes has learned about this codebase from your decisions. /clear starts over. /forget drops the scan memory. /mcp lists, adds and removes MCP servers. /skills does the same for skills, and /skill <name> <request> uses one. /rename <name> names the session. Esc stops a reply or goes back.';
+const HELP = 'Ask about the code. Type @ to tag a finding. /finding <question> attaches the finding selected on Review. /scan scans the folder again. /code @ssrf [folder] hunts for one kind of bug; type /code and @ to pick. /swarm sends every hunter that applies. /cve checks your dependencies for known CVEs (via OSV), or /cve CVE-2021-23337 looks one up. /reach traces which findings are reachable from an entry point. /lessons shows what minutes has learned about this codebase from your decisions. /new (or Ctrl+T) opens another chat, /close closes this one and /reopen brings it back. /clear empties it. /forget drops the scan memory. /mcp lists, adds and removes MCP servers. /skills does the same for skills, and /skill <name> <request> uses one. /rename <name> names the session. Esc stops a reply or goes back.';
 
 // What can follow "/". `more` marks one that needs something typed after it.
 const COMMANDS = [
   ['/scan', 'scan the folder again'], ['/code', 'hunt for one kind of bug: @ssrf, @idor …', true], ['/finding', 'ask about the finding selected on Review'], ['/mcp', 'list, add and remove MCP servers'], ['/skills', 'list, add and remove skills'],
-  ['/skill', 'use one of your skills', true], ['/swarm', 'send every hunter that applies, then validate and chain'], ['/cve', 'check dependencies for known CVEs, or look one up: /cve [CVE-id | package]'], ['/reach', 'trace which findings are reachable from an entry point'], ['/lessons', 'what minutes has learned about this codebase'], ['/clear', 'start a new chat'], ['/forget', 'drop the scan memory'], ['/rename', 'name the session', true], ['/help', 'what you can do here'],
+  ['/skill', 'use one of your skills', true], ['/swarm', 'send every hunter that applies, then validate and chain'], ['/cve', 'check dependencies for known CVEs, or look one up: /cve [CVE-id | package]'], ['/reach', 'trace which findings are reachable from an entry point'], ['/lessons', 'what minutes has learned about this codebase'], ['/new', 'open another chat, and ask it: /new [question]'], ['/clear', 'empty this chat'], ['/close', 'close this chat'], ['/reopen', 'bring back the chat you closed last'], ['/forget', 'drop the scan memory'], ['/rename', 'name the session', true], ['/help', 'what you can do here'],
 ];
 const ACTIONS = {
   '/mcp': [['list', 'your servers and their tools'], ['add', '<name> <command or https address>', true], ['remove', '<name>', true]],
@@ -52,20 +53,22 @@ export function suggestions(chat) {
 }
 const picked = (chat, found) => Math.min(chat.pick ?? 0, found.length - 1);
 
-const SHOWN = 11; // every command, without scrolling
-function suggestionLines(chat, w) {
+const SHOWN = 11; // suggestions at once, if there is room
+// `room` is how many lines they can take. The one you are on comes before the line that explains the keys.
+function suggestionLines(chat, w, room) {
   const found = suggestions(chat);
   if (!found.length) return [];
   const at = picked(chat, found);
-  const top = Math.max(0, Math.min(at - SHOWN + 1, found.length - SHOWN));
+  const rows = Math.max(1, Math.min(SHOWN, room - 1));
+  const top = Math.max(0, Math.min(at - rows + 1, found.length - rows));
   const pad = Math.max(...found.map((s) => width(s.label))) + 2;
-  return [...found.slice(top, top + SHOWN).map((s, i) => fit([[top + i === at ? ' ▸ ' : '   ', 'teal', { suggest: top + i }], [clean(s.label).padEnd(pad), top + i === at ? 'tealBold' : 'teal', { suggest: top + i }], [clean(s.help ?? ''), 'dim', { suggest: top + i }]], w)),
-    [[found[0].hunt ? `   ${found.length} kinds of bug  ·  ↑↓ choose · Enter or click to add · Esc close` : found[0].mention ? `   ${found.length} finding${found.length === 1 ? '' : 's'}  ·  ↑↓ choose · Enter or click to tag · Esc close` : '   ↑↓ choose · Tab complete · Enter run · Esc clear', 'dim']]];
+  return [...found.slice(top, top + rows).map((s, i) => fit([[top + i === at ? ' ▸ ' : '   ', 'teal', { suggest: top + i }], [clean(s.label).padEnd(pad), top + i === at ? 'tealBold' : 'teal', { suggest: top + i }], [clean(s.help ?? ''), 'dim', { suggest: top + i }]], w)),
+    ...(room > 1 ? [[[found[0].hunt ? `   ${found.length} kinds of bug  ·  ↑↓ choose · Enter or click to add · Esc close` : found[0].mention ? `   ${found.length} finding${found.length === 1 ? '' : 's'}  ·  ↑↓ choose · Enter or click to tag · Esc close` : '   ↑↓ choose · Tab complete · Enter run · Esc clear', 'dim']]] : [])];
 }
 
 // The line under a finished reply, hunt or scan: how it ended, what it used and how long it took.
-export function ending(how, ms, tokens, shared = false) {
-  return `${how} · ${tokens ? `${tokens.toLocaleString('en-US')} tokens${shared ? ' (with the other work running)' : ''}` : 'no tokens used'} · ${took(ms)}`;
+export function ending(how, ms, tokens) {
+  return `${how} · ${tokens ? `${tokens.toLocaleString('en-US')} tokens` : 'no tokens used'} · ${took(ms)}`;
 }
 
 export function chatEvent(chat, event) {
@@ -105,7 +108,7 @@ function tagged(chat, text) {
   }).join('');
 }
 
-// Applies a key to the chat. Returns what the app must do next: { send }, { clear }, 'stop', 'leave' or null.
+// Applies a key to the chat. Returns what the app must do next: { send }, { open }, 'stop', 'leave' … or null.
 export function chatKey(chat, ch, key, finding) {
   const found = chat.pasting ? [] : suggestions(chat);
   if (found.length) {
@@ -147,6 +150,10 @@ export function chatKey(chat, ch, key, finding) {
     else return submit(chat, finding);
   } else if (key.name === 'backspace') chat.input = [...chat.input].slice(0, -1).join('');
   else if (key.ctrl && key.name === 'u') chat.input = '';
+  else if (key.ctrl && key.name === 'w') {
+    chat.input = chat.input.replace(/\S+\s*$/, '');
+    chat.cutAt = Date.now();
+  }
   else if (!key.ctrl && !key.meta && ch) chat.input += clean(ch.replace(/[\r\n]+/g, ' '));
   return null;
 }
@@ -162,16 +169,18 @@ function reply(chat) {
   give(said);
 }
 
-function submit(chat, finding) {
+export function submit(chat, finding) {
   const text = chat.input.trim();
-  if (!text || chat.busy) return null;
+  const [command, ...rest] = text.split(' ');
+  // Other chats can be opened while this one is working.
+  const row = command === '/new' ? { open: rest.join(' ').trim() } : command === '/close' ? { close: true } : command === '/reopen' ? { reopen: true } : null;
+  if (!text || (chat.busy && !row)) return null;
   chat.input = '';
   chat.scroll = 0;
+  if (row) return row;
   if (text === '/scan') return { scan: true };
-  const [command, ...rest] = text.split(' ');
   if (command === '/clear') {
-    chat.log = [];
-    chat.tokens = 0;
+    Object.assign(chat, { log: [], tokens: 0, name: '' });
     return { clear: true };
   }
   if (command === '/forget') return { forget: true };
@@ -258,7 +267,7 @@ function entryLines({ kind, text }, w) {
 }
 
 import { logoLines } from './logo.js';
-const SPIN = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏';
+export const SPIN = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏';
 
 export const LANES = { design: 'DESIGN', components: 'COMPONENTS', threats: 'THREAT MODEL', review: 'CODE REVIEW', codeql: 'CODEQL', ...ROLES };
 const PER_LANE = 3; // agent lines shown under each lane
@@ -299,8 +308,11 @@ export function progressLines(p, w, tick, room = 40) {
   return [head, ...rows, tally, [['   Esc stops', 'dim']]].slice(0, Math.max(1, room));
 }
 
-export function chatLines(chat, w, h, { model, tick = 0, local, progress, hunting }) {
+// `place` says which chat this is when there is no room for the row of chats.
+export function chatLines(chat, w, h, { model, tick = 0, progress, place = '' }) {
   const inner = Math.max(8, w - 2);
+  const { hunting } = chat;
+  chat.unread = false; // you are looking at it
   // Show the end of a long input, where the cursor is.
   let shown = chat.input;
   while (width(shown) > inner - 5) shown = [...shown].slice(1).join('');
@@ -308,13 +320,13 @@ export function chatLines(chat, w, h, { model, tick = 0, local, progress, huntin
   const box = [
     ...(progress ? progressLines(progress, w, tick, Math.max(6, h - 8)) : []),
     ...(hunting ? progressLines(hunting, w, tick, Math.max(6, h - (progress ? 20 : 8))) : []),
-    ...suggestionLines(chat, inner),
-    chat.busy ? (chat.ask ? [[' ? answer yes, no or always ', 'amber'], ['Esc stops', 'dim']] : [[` ${SPIN[tick % SPIN.length]} working… `, 'amber'], ['Esc stops', 'dim']]) : [],
+    ...suggestionLines(chat, inner, h - 5),
+    chat.busy ? [chat.ask ? [' ? answer yes, no or always ', 'amber'] : [` ${SPIN[tick % SPIN.length]} working… `, 'amber'], ['Esc stops  ·  Ctrl+T opens another chat', 'dim']] : [],
     [[`╭${'─'.repeat(inner - 2)}╮`, style]],
     [['│', style], ...fit([[' ❯ ', 'brand'], [shown, ''], [' ', 'cursor'], [chat.input ? '' : ' ask about the code, or /help', 'dim']], inner - 2), ['│', style]],
     [[`╰${'─'.repeat(inner - 2)}╯`, style]],
-    [[` ${model}`, 'purple'], ['  ·  reads your files; MCP tools ask before they run', 'dim'], [chat.tokens ? `  ·  ${chat.tokens.toLocaleString('en-US')} tokens` : '', 'dim']],
-  ];
+    [[` ${model}`, 'purple'], [place && `  ·  ${place}`, 'tealBold'], ['  ·  reads your files; MCP tools ask before they run', 'dim'], [chat.tokens ? `  ·  ${chat.tokens.toLocaleString('en-US')} tokens` : '', 'dim']],
+  ].slice(-h); // on a short screen the input is what has to stay
   const room = Math.max(0, h - box.length);
   const lines = transcript(chat, inner);
   chat.scroll = Math.min(chat.scroll, Math.max(0, lines.length - room));

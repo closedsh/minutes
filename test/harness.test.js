@@ -18,6 +18,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import v8 from 'node:v8';
+import vm from 'node:vm';
 import Anthropic from '@anthropic-ai/sdk';
 import { openRepo, inGit } from '../src/project/repo.js';
 import { load, save } from '../src/project/store.js';
@@ -35,10 +37,10 @@ import { buildDfd } from '../src/scan/dfd.js';
 import { agentsIn } from '../src/ui/chat-view.js';
 import { listComponents } from '../src/scan/components.js';
 import { judge } from '../src/scan/alerts.js';
-import { createModelChat, withoutMarkers, written } from '../src/model/model.js';
+import { createModelChat, withoutMarkers, written, generate, metered } from '../src/model/model.js';
 import { runTool } from '../src/model/tools.js';
-import { inView, paint } from '../src/ui/text.js';
-import { sizesByName, sizesByTab, dividerAt, dragDivider, sizeKey, columnsOf, redraw, render, update, TABS, initialState, click, frame, selectedText } from '../src/ui/view.js';
+import { inView, paint, width } from '../src/ui/text.js';
+import { sizesByName, sizesByTab, dividerAt, dragDivider, sizeKey, columnsOf, redraw, render, update, TABS, initialState, click, frame, selectedText, CHAT } from '../src/ui/view.js';
 import { createMouse } from '../src/ui/mouse.js';
 import { redact } from '../src/shared/redact.js';
 import { addThreat } from '../src/model/add-threat.js';
@@ -81,6 +83,7 @@ import { remediationPlan } from '../src/ui/artifacts.js';
 import { model, review } from '../src/model/commands.js';
 import { createChat } from '../src/model/chat.js';
 import { newChat, chatKey, chatEvent, chatLines, suggestions } from '../src/ui/chat-view.js';
+import { openChat, closeChat, reopenChat, showChat, rowKey, titleOf } from '../src/ui/chat-tabs.js';
 import { openScreenData } from '../src/project/screen.js';
 
 process.env.XDG_CONFIG_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'harness-config-')); // never touch real settings
@@ -2136,4 +2139,194 @@ test('eval: loads a corpus of labelled cases from disk', () => {
   assert.deepEqual(cases[0].labels.map((l) => [l.line, l.verdict]), [[3, 'vuln'], [1, 'safe']]);
   assert.throws(() => loadCorpus(path.join(dir, 'empty')), /no cases found|no such corpus/);
   fs.rmSync(dir, { recursive: true, force: true });
+});
+
+// The row of chats, and where on it something is. Rows and cells are counted from 1, as the mouse does.
+const chatRowOf = (state, w = 120, h = 30) => render(state, w, h)[5];
+const clickChat = (state, what, w = 120, h = 30) => click(state, { x: chatRowOf(state, w, h).indexOf(what) + 1, y: 6 }, w, h);
+const said = (state, text) => { state.chat.log.push({ kind: 'user', text }); return state; };
+
+test('chats open beside each other like the tabs of a browser', () => {
+  let state = initialState(demo);
+  assert.match(chatRowOf(state), /^│ ▸ New chat +│  \+ /); // the only chat has nothing to close
+  const first = said(state, '/cve').chat;
+  first.log.push({ kind: 'user', text: 'why is the invoice lookup critical?' });
+  state = clickChat(state, '+');
+  assert.equal(state.chats.length, 2);
+  assert.match(chatRowOf(state), /^│ 1 why is the invoice … × │ ▸ New chat +× │  \+ /);
+  assert.match(render(state, 120, 30).join('\n'), /minutes_[\s\S]*A new chat/);
+
+  // Each keeps what was typed, said and scrolled in it.
+  state.chat.input = 'half a question';
+  state = clickChat(state, 'why');
+  assert.equal(state.chat, first);
+  assert.doesNotMatch(render(state, 120, 30).join('\n'), /half a question/);
+  assert.match(render(showChat(state, 1), 120, 30).join('\n'), /half a question/);
+  // The open chat's tab runs into the page: no line under it.
+  const [above, , below] = render(state, 120, 30).slice(4, 7);
+  assert.equal(above[27], '┬');
+  assert.match(below, /^│ {26}└─{26}┴─+┤$/);
+
+  // Ctrl+T works from any tab, and commands from a chat that is busy.
+  assert.deepEqual([update(update(state, '4'), 'new-chat').tab, update(update(state, '4'), 'new-chat').chats.length], [CHAT, 3]);
+  first.busy = true;
+  const type = (text) => { first.input = text; return chatKey(first, '', { name: 'return' }); };
+  assert.deepEqual([type('/new why?'), type('/new'), type('/close'), type('/reopen'), type('hello')], [{ open: 'why?' }, { open: '' }, { close: true }, { reopen: true }, null]);
+  assert.equal(titleOf(openChat(state).chat), 'New chat');
+});
+
+test('a chat you close stops, and can be brought back to its place', () => {
+  let state = said(initialState(demo), 'one');
+  for (const text of ['two', 'three']) state = said(openChat(state), text);
+  const [one, two, three] = state.chats;
+  two.busy = true;
+  state = clickChat(showChat(state, 1), '×');
+  assert.deepEqual(state.chats, [two, three]); // another one was closed, so the open one stays open
+  assert.equal(state.chat, two);
+  assert.equal(state.flash, 'Closed. /reopen brings back “one”.');
+  state = closeChat(state);
+  assert.equal(state.chat, three);
+  assert.match(render(state, 80, 24).at(-2), /✓ Stopped and closed\. \/reopen brings back “two”\./);
+  state = reopenChat(reopenChat(state));
+  assert.deepEqual(state.chats, [one, two, three]);
+  assert.equal(state.chat, one);
+  assert.match(reopenChat(state).flash, /not closed/);
+
+  // An unused chat leaves no trace, and there is always one open.
+  const before = openChat({ ...state, flash: '' });
+  assert.deepEqual([closeChat(before).closed, closeChat(before).flash], [[], '']);
+  state = closeChat(closeChat(closeChat(state)));
+  assert.deepEqual([state.chats.length, titleOf(state.chat), state.closed.length], [1, 'New chat', 3]);
+  assert.equal(closeChat(state), state);
+});
+
+test('the keys of a browser move between chats, and typed text comes first', () => {
+  let state = initialState(demo);
+  for (let i = 0; i < 3; i++) state = openChat(state);
+  const at = (key) => { const next = rowKey(state, key); return next && next.chats.indexOf(next.chat); };
+  const closed = (key) => rowKey(state, key)?.chats.length;
+  state = showChat(state, 0);
+  assert.deepEqual([at({ name: 'left' }), at({ name: 'right' }), at({ name: 'pagedown', ctrl: true }), at({ name: 'pageup', ctrl: true }), at({ name: '3', meta: true }), at({ name: '9', meta: true })], [3, 1, 1, 3, 2, 0]);
+  assert.deepEqual([at({ name: 'pagedown' }), at({ name: 'x' }), at({ name: '3' })], [null, null, null]);
+  assert.equal(closed({ name: 'w', ctrl: true }), 3);
+
+  state.chat.input = 'fix it now ';
+  assert.equal(at({ name: 'left' }), null);
+  assert.equal(at({ name: 'w', ctrl: true }), null);
+  for (const left of ['fix it ', 'fix ', '']) {
+    chatKey(state.chat, '\x17', { name: 'w', ctrl: true });
+    assert.equal(state.chat.input, left);
+  }
+  assert.equal(closed({ name: 'w', ctrl: true }), 4); // still held down
+  state.chat.cutAt = 0;
+  assert.equal(closed({ name: 'w', ctrl: true }), 3);
+  state.chat.pasting = true;
+  assert.equal(rowKey(state, { name: 'w', ctrl: true }), null);
+});
+
+test('the row of chats fits every screen and always shows the open one', () => {
+  for (const many of [1, 2, 3, 5, 12, 40]) {
+    let state = said(initialState(demo), '日本語の質問 about the login page');
+    while (state.chats.length < many) state = said(openChat(state), `question ${state.chats.length}`);
+    for (const w of [40, 57, 80, 120, 200]) for (const i of [0, many >> 1, many - 1]) {
+      const now = showChat(state, i);
+      const lines = frame(now, w, 24);
+      for (const line of lines) assert.equal(line.reduce((n, [t]) => n + width(t), 0), w);
+      const targets = lines[5].map(([, , target]) => target).filter(Boolean);
+      assert.ok(targets.some((t) => t.chat === i) && targets.some((t) => t.newChat), `${many} chats, ${w} wide, chat ${i}`);
+      assert.match(lines[5].map(([t]) => t).join(''), /▸/);
+    }
+  }
+  // Too short for the row: the line under the input says which chat it is.
+  const state = openChat(said(initialState(demo), 'one'));
+  assert.match(render(state, 80, 17).join('\n'), /chat 2 of 2/);
+  assert.doesNotMatch(render(state, 80, 17).join('\n'), / × /);
+  // The input and the command you are on stay on the screen, however short it is.
+  state.chat.input = '/';
+  for (const pick of [0, 9]) for (const h of [14, 17, 18, 24, 40]) {
+    state.chat.pick = pick;
+    assert.match(render(state, 80, h).join('\n'), / ▸ \/[\s\S]*│ ❯ \/ [\s\S]*demo, no model/, `${h} rows, command ${pick}`);
+  }
+});
+
+test('a tab shows what its chat is doing', () => {
+  let state = said(initialState(demo), 'working');
+  state.chat.busy = true;
+  state = said(openChat(state), 'asking');
+  chatEvent(state.chat, { type: 'approve', server: 's', tool: 't', args: '{}', answer: () => {} });
+  state = said(openChat(state), 'finished');
+  state.chat.unread = true;
+  state = openChat(state);
+  assert.match(chatRowOf(state), /│ ⠋ working +× │ \? asking +× │ ● finished +× │ ▸ New chat/);
+  render(showChat(state, 2), 120, 30); // seen
+  assert.match(chatRowOf(state), /│ 3 finished/);
+
+  // A scan stays with the chat it was started from.
+  const progress = { prompts: 1, started: Date.now(), lanes: {} };
+  state.chat.name = 'Scan';
+  state = { ...state, progress, scanIn: state.chat };
+  assert.match(render(state, 120, 30).join('\n'), /⠋ Scan[\s\S]*SCANNING/);
+  assert.doesNotMatch(render(showChat(state, 2), 120, 30).join('\n'), /SCANNING/);
+});
+
+test('chats answer side by side, and each counts its own tokens', async (t) => {
+  const held = [];
+  const server = http.createServer(async (req, res) => {
+    let body = '';
+    for await (const piece of req) body += piece;
+    const total = Number(JSON.parse(body).messages.at(-1).content);
+    held.push(() => res.end(`data: ${JSON.stringify({ choices: [{ delta: { content: 'ok' } }], usage: { total_tokens: total } })}\n\ndata: [DONE]\n\n`));
+    if (held.length === 3) for (const go of held) go(); // all three are waiting at once
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  t.after(() => server.close());
+  const prefs = { apiUrl: `http://127.0.0.1:${server.address().port}`, customModel: 'm' };
+  const ask = (n) => generate([{ role: 'user', content: String(n) }], { prefs });
+  assert.deepEqual(await Promise.all([
+    metered(async (used) => { await Promise.all([ask(5), ask(70)]); return used.tokens; }),
+    metered(async (used) => { await ask(900); return used.tokens; }),
+  ]), [75, 900]);
+});
+
+test('two chats can share an MCP server, also while it is starting', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-two-'));
+  const fake = path.join(dir, 'server.mjs');
+  fs.writeFileSync(fake, `import readline from 'node:readline';
+readline.createInterface({ input: process.stdin }).on('line', (line) => {
+  const m = JSON.parse(line);
+  if (m.id !== undefined) setTimeout(() => console.log(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: m.method === 'tools/list' ? { tools: [{ name: 'echo' }] } : {} })), 60);
+});`);
+  let servers = { fake: { command: process.execPath, args: [fake] } };
+  const mcp = createMcp({ servers: () => servers });
+  t.after(() => { mcp.close(); fs.rmSync(dir, { recursive: true }); });
+
+  // One chat is stopped before the server is up. The other still gets its tools.
+  const controller = new AbortController();
+  const [stopped, other] = [mcp.tools(controller.signal), mcp.tools()];
+  controller.abort();
+  await assert.rejects(stopped, { name: 'AbortError' });
+  const { defs, failures } = await other;
+  assert.deepEqual([defs.length, failures], [1, []]);
+  // While one chat asks for the tools again, the other can go on using them.
+  const again = mcp.tools();
+  assert.deepEqual(mcp.find('mcp__fake__echo'), { server: 'fake', tool: 'echo' });
+  assert.equal((await again).defs[0].function.name, 'mcp__fake__echo');
+  // A server you remove while a chat waits for your answer.
+  servers = {};
+  await mcp.tools();
+  await assert.rejects(mcp.call('mcp__fake__echo', {}), /no longer connected/);
+});
+
+test('a reply can be stopped after memory was cleaned up while it was arriving', async (t) => {
+  v8.setFlagsFromString('--expose-gc');
+  const collect = vm.runInNewContext('gc');
+  // Three pieces and then nothing, as when a model has stalled.
+  const server = http.createServer((req, res) => { for (let i = 0; i < 3; i++) res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: 'w ' } }] })}\n\n`); });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const controller = new AbortController();
+  const reply = generate([{ role: 'user', content: 'x' }], { prefs: { apiUrl: `http://127.0.0.1:${server.address().port}`, customModel: 'm' }, signal: controller.signal }).then(() => 'finished', (err) => err.name);
+  for (let i = 0; i < 5; i++) { await new Promise((r) => setTimeout(r, 30)); collect(); }
+  controller.abort();
+  assert.equal(await Promise.race([reply, new Promise((r) => { setTimeout(r, 1000, 'still running').unref(); })]), 'AbortError');
 });

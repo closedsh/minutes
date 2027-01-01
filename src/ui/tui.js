@@ -1,4 +1,4 @@
-import { usage } from '../model/model.js';
+import { usage, metered } from '../model/model.js';
 import readline from 'node:readline';
 import { TICKETS, sizesByName, sizesByTab, initialState, update, render, redraw, click, selectedFinding, fixTarget, editKey, selectedText, PREFS, dividerAt, dragDivider, sizeKey, CHAT, CODE, THREATS, GRAPHS, REDTEAM } from './view.js';
 import { redteam } from '../scan/redteam.js';
@@ -6,7 +6,8 @@ import { formKey, threatFor } from './threat-model.js';
 import { mergeReview } from '../scan/merge.js';
 import { remediationPlan } from './artifacts.js';
 import { hashOf } from '../shared/hash.js';
-import { chatKey, chatEvent, ending } from './chat-view.js';
+import { chatKey, chatEvent, ending, submit } from './chat-view.js';
+import { openChat, closeChat, reopenChat, rowKey, titleOf } from './chat-tabs.js';
 import { CLASSES, classOf } from '../scan/classes.js';
 import { places, report } from '../scan/hunt.js';
 import { auditDependencies, lookup, lookupReport } from '../scan/cve.js';
@@ -32,7 +33,7 @@ import { copyText } from './clipboard.js';
 import { pickerKey, openList } from './model-picker.js';
 import { loadSettings, saveSetting, loadColumns, saveColumns, modelOf, SETTINGS } from '../project/settings.js';
 
-export function runTui(data, { mcp, onChange = () => {}, onCodeChange = () => {}, onModelChange = () => {}, reviewer, threatReviewer, chat, model, session, modelName, scanner, testModel, listModels, onData = () => {} } = {}) {
+export function runTui(data, { mcp, onChange = () => {}, onCodeChange = () => {}, onModelChange = () => {}, reviewer, threatReviewer, newTalk, model, session, modelName, scanner, testModel, listModels, onData = () => {} } = {}) {
   const { stdin, stdout } = process;
   if (!stdin.isTTY || !stdout.isTTY) throw new Error('the screen needs an interactive terminal');
   const mouse = createMouse();
@@ -42,9 +43,10 @@ export function runTui(data, { mcp, onChange = () => {}, onCodeChange = () => {}
   let state = { ...initialState(data), settings, sizes: sizesByTab(loadColumns()) };
   let dragging = null; // the column line held by the mouse
   const nameOf = (prefs) => modelName?.(prefs) ?? modelOf(prefs);
-  if (chat) state.model = nameOf(settings);
+  if (newTalk) state.model = nameOf(settings);
   state.local = !!modelName;
-  let running = null; // AbortController of the reply in progress
+  const talks = new WeakMap(); // chat on the screen -> its conversation with the model
+  const jobs = new Map(); // chat on the screen -> AbortController of what it is doing
   let timer;
   let reviewing = null;
   let reviewTimer;
@@ -102,7 +104,7 @@ export function runTui(data, { mcp, onChange = () => {}, onCodeChange = () => {}
       clearTimeout(due);
       flush();
       clearInterval(timer);
-      running?.abort();
+      for (const job of jobs.values()) job.abort();
       stopScan();
       stopGraph();
       stopDatabase();
@@ -127,7 +129,7 @@ export function runTui(data, { mcp, onChange = () => {}, onCodeChange = () => {}
         if (value === state.settings[key]) continue;
         saveSetting(key, value);
         if (key === 'mouse') stdout.write(value ? MOUSE_ON : MOUSE_OFF);
-        if (chat) next = { ...next, model: nameOf(next.settings) };
+        if (newTalk) next = { ...next, model: nameOf(next.settings) };
         // Turning CodeQL off also stops a database that is being built.
         if (key === 'codeql' && !value) stopDatabase();
         // A different model or address starts over.
@@ -138,49 +140,65 @@ export function runTui(data, { mcp, onChange = () => {}, onCodeChange = () => {}
           next = { ...next, picker: { loading: true } };
           queueMicrotask(loadModels);
         }
-        if ((key === 'apiKey' || key === 'apiUrl') && chat) {
+        if ((key === 'apiKey' || key === 'apiUrl') && newTalk) {
           stopScan();
-          running?.abort();
-          chat.clear();
-          next.chat.log.push({ kind: 'note', text: 'API settings changed, so the model has forgotten the earlier conversation.' });
+          for (const job of jobs.values()) job.abort();
+          for (const view of [...next.chats, ...next.closed.map((c) => c.chat)]) {
+            if (!talks.has(view)) continue;
+            talks.get(view).clear();
+            log('API settings changed, so the model has forgotten the earlier conversation.', 'note', view);
+          }
         }
       }
       state = next;
+      stopClosed();
     };
-    const send = async (text) => {
-      const view = state.chat;
-      if (!chat) {
-        view.log.push({ kind: 'note', text: 'This is the demo, so no model is connected. Run "minutes" inside a project.' });
-        return;
-      }
-      view.busy = true;
-      const controller = (running = new AbortController());
-      timer = setInterval(() => { state.tick++; draw(); }, 100);
-      const [began, before, scanned] = [Date.now(), usage.tokens, Boolean(scanning)];
+    const log = (text, kind = 'note', view = state.chat) => view.log.push({ kind, text });
+    // Closing a chat stops what it was doing.
+    const stopClosed = () => {
+      for (const [view, job] of jobs) if (!state.chats.includes(view)) job.abort();
+      if (scanning && !state.chats.includes(state.scanIn)) scanning.abort();
+    };
+    // One piece of work in a chat: a reply, a hunt or a check. Each chat can have one, and they run side by side.
+    const work = (view, task, { stopped = 'Stopped.', explain = (err) => err.message, after = () => {} } = {}) => metered(async (used) => {
+      const controller = new AbortController();
+      const began = Date.now();
       let how = 'Finished';
+      if (!jobs.size) timer = setInterval(() => { state.tick++; draw(); }, 100);
+      jobs.set(view, controller);
+      view.busy = true;
       try {
+        await task(controller.signal, used);
+      } catch (err) {
+        how = controller.signal.aborted ? 'Stopped' : 'Failed';
+        if (controller.signal.aborted) log(stopped, 'note', view);
+        else log(explain(err), 'error', view);
+      }
+      log(ending(how, Date.now() - began, used.tokens), 'done', view);
+      jobs.delete(view);
+      if (!jobs.size) clearInterval(timer);
+      view.busy = false;
+      view.unread = true; // until it is drawn
+      after(used);
+      if (view.ask) { view.input = view.ask.draft; view.ask = null; }
+      if (!restored) draw();
+    });
+    const send = (text) => {
+      const view = state.chat;
+      if (!newTalk) return log('This is the demo, so no model is connected. Run "minutes" inside a project.');
+      if (!talks.has(view)) talks.set(view, newTalk());
+      return work(view, async (signal) => {
         onData(state.data);
-        await chat.send(text, (event) => {
+        await talks.get(view).send(text, (event) => {
           if (event.type !== 'data') return chatEvent(view, event);
           // Made from the results as they are now, so a scan in progress is not undone.
           const next = event.change(state.data);
           keep(next);
           state = { ...state, data: next };
           onData(next);
-        }, controller.signal, state.settings);
-      } catch (err) {
-        const hint = err.status === 401 || /authentication method/i.test(err.message) ? ' Sign in with "ant auth login", set ANTHROPIC_API_KEY, or add a key on Settings.' : '';
-        how = controller.signal.aborted ? 'Stopped' : 'Failed';
-        view.log.push(controller.signal.aborted ? { kind: 'note', text: 'Stopped. That turn was not kept.' } : { kind: 'error', text: (hint ? 'Not signed in.' : err.message) + hint });
-      }
-      view.log.push({ kind: 'done', text: ending(how, Date.now() - began, usage.tokens - before, scanned || Boolean(scanning)) });
-      clearInterval(timer);
-      view.busy = false;
-      if (view.ask) { view.input = view.ask.draft; view.ask = null; }
-      running = null;
-      if (!restored) draw();
+        }, signal, state.settings);
+      }, { stopped: 'Stopped. That turn was not kept.', explain: (err) => (err.status === 401 || /authentication method/i.test(err.message) ? 'Not signed in. Sign in with "ant auth login", set ANTHROPIC_API_KEY, or add a key on Settings.' : err.message) });
     };
-    const log = (text, kind = 'note') => state.chat.log.push({ kind, text });
     // A line in a live panel for each role of the swarm, as its jobs start.
     const roleStep = (lanes, { lane: role, agent, done, file, doing, n, total }) => {
       const lane = (lanes[role] ??= { state: 'waiting', pass: '', doing: '', n: 0, total: 0, agents: {} });
@@ -204,30 +222,22 @@ export function runTui(data, { mcp, onChange = () => {}, onCodeChange = () => {}
         current: () => state.data, apply: (next) => { keep(next); state = { ...state, data: next }; onData?.(next); draw(); }, ...options });
     };
     // /code and /swarm: hunters for the kinds named, or for every kind that applies.
-    const startHunt = async ({ ids, path }) => {
+    const startHunt = ({ ids, path }) => {
       const view = state.chat;
-      if (!scanner || scanner.blocked) {
-        log(scanner?.blocked ?? 'This is the demo, so no model is connected.');
-        return draw();
-      }
-      view.busy = true;
-      const controller = (running = new AbortController());
+      if (!scanner || scanner.blocked) return log(scanner?.blocked ?? 'This is the demo, so no model is connected.');
       const prefs = state.settings;
-      timer = setInterval(() => { state.tick++; draw(); }, 100);
-      const [began, before, scanned] = [Date.now(), usage.tokens, Boolean(scanning)];
-      let how = 'Finished';
-      try {
+      return work(view, async (signal, used) => {
         const files = scanner.files();
         state = { ...state, data: { ...state.data, files } };
         // What is going on, above the input: a lane for each role and a line for each agent.
-        const hunting = { label: ids ? 'CODE HUNT' : 'SWARM', titles: ROLES, lanes: {}, started: began, prompts: 0, tally: [] };
-        const tally = () => { hunting.tally = [['   ', ''], [`${(usage.tokens - before).toLocaleString('en-US')} tokens so far`, 'dim']]; };
+        const hunting = { label: ids ? 'CODE HUNT' : 'SWARM', titles: ROLES, lanes: {}, started: Date.now(), prompts: 0, tally: [] };
+        const tally = () => { hunting.tally = [['   ', ''], [`${used.tokens.toLocaleString('en-US')} tokens so far`, 'dim']]; };
         tally();
-        state = { ...state, hunting };
+        view.hunting = hunting;
         view.log.push({ kind: 'tool', text: ids ? `code(${ids.map((id) => `@${id}`).join(' ')}${path ? ` ${path}` : ''})` : `swarm(${path})` });
         draw();
         await new Promise((r) => setImmediate(r));
-        const board = await runSwarm(prefs, controller.signal, () => { hunting.prompts++; tally(); }, {
+        const board = await runSwarm(prefs, signal, () => { hunting.prompts++; tally(); }, {
           ...(ids && { kinds: ids.map(classOf), follow: true }), chain: !ids, path,
           onEvent: (text) => { view.log.push({ kind: 'result', text }); draw(); },
           onStep: (s) => { roleStep(hunting.lanes, s); tally(); draw(); },
@@ -239,17 +249,7 @@ export function runTui(data, { mcp, onChange = () => {}, onCodeChange = () => {}
         }
         for (const id of board.followed) view.log.push({ kind: 'assistant', text: report(classOf(id), board.stats[id], path) });
         view.log.push({ kind: 'assistant', text: summary(board) });
-      } catch (err) {
-        how = controller.signal.aborted ? 'Stopped' : 'Failed';
-        view.log.push(controller.signal.aborted ? { kind: 'note', text: 'Stopped. What it had found is kept.' } : { kind: 'error', text: err.message });
-      }
-      view.tokens += Math.max(0, usage.tokens - before);
-      view.log.push({ kind: 'done', text: ending(how, Date.now() - began, usage.tokens - before, scanned || Boolean(scanning)) });
-      clearInterval(timer);
-      state = { ...state, hunting: null };
-      view.busy = false;
-      running = null;
-      if (!restored) draw();
+      }, { stopped: 'Stopped. What it had found is kept.', after: (used) => { view.hunting = null; view.tokens += used.tokens; } });
     };
     // "Fix in Claude" button (key c, or click): send the selected threat, finding or ticket to a
     // running Claude Code session through the minutes channel, so Claude Code fixes that one issue.
@@ -269,17 +269,9 @@ export function runTui(data, { mcp, onChange = () => {}, onCodeChange = () => {}
     };
     // /cve: with no argument, audit the dependencies in the project's lock files against OSV; with a
     // CVE id or package name, look that up. Needs network; offline it says so instead of failing.
-    const startCve = async ({ query }) => {
+    const startCve = ({ query }) => {
       const view = state.chat;
-      if (!scanner || scanner.blocked) {
-        log(scanner?.blocked ?? 'This is the demo, so no project is loaded.');
-        return draw();
-      }
-      view.busy = true;
-      const controller = (running = new AbortController());
-      timer = setInterval(() => { state.tick++; draw(); }, 100);
-      const began = Date.now();
-      let how = 'Finished';
+      if (!scanner || scanner.blocked) return log(scanner?.blocked ?? 'This is the demo, so no project is loaded.');
       view.log.push({ kind: 'tool', text: query ? `cve(${query})` : 'cve()' });
       // One status line that is rewritten as the check moves through its phases.
       const status = { kind: 'result', text: query ? `Looking up ${query} on OSV…` : 'Reading lock files…' };
@@ -291,9 +283,8 @@ export function runTui(data, { mcp, onChange = () => {}, onCodeChange = () => {}
         else if (s.phase === 'details') say(`Reading advisory details (${s.n + 1}/${s.total})…`);
         else if (s.phase === 'intel') say(`Checking CISA KEV and EPSS for ${s.total} CVE(s)…`);
       };
-      draw();
-      try {
-        const opts = { signal: controller.signal, onStep };
+      return work(view, async (signal) => {
+        const opts = { signal, onStep };
         if (query) {
           const result = await lookup(query, opts);
           view.log.push({ kind: 'assistant', text: lookupReport(result, query) });
@@ -301,66 +292,43 @@ export function runTui(data, { mcp, onChange = () => {}, onCodeChange = () => {}
           const { text } = await auditDependencies(scanner.files(), scanner.readLines, opts);
           view.log.push({ kind: 'assistant', text });
         }
-      } catch (err) {
-        how = controller.signal.aborted ? 'Stopped' : 'Failed';
-        view.log.push(controller.signal.aborted ? { kind: 'note', text: 'Stopped.' } : { kind: 'error', text: err.message });
-      }
-      view.log.push({ kind: 'done', text: ending(how, Date.now() - began, 0, Boolean(scanning)) });
-      clearInterval(timer);
-      view.busy = false;
-      running = null;
-      if (!restored) draw();
+      });
     };
     // /reach: build the call graph, then trace every finding back to an entry point. Reachable findings
     // are the ones to open first; "no path" ones are likelier to be dead code or false positives.
-    const startReach = async () => {
+    const startReach = () => {
       const view = state.chat;
-      if (!scanner || scanner.blocked) { log(scanner?.blocked ?? 'This is the demo, so no project is loaded.'); return draw(); }
-      view.busy = true;
-      const controller = (running = new AbortController());
-      timer = setInterval(() => { state.tick++; draw(); }, 100);
-      const began = Date.now();
-      let how = 'Finished';
+      if (!scanner || scanner.blocked) return log(scanner?.blocked ?? 'This is the demo, so no project is loaded.');
       view.log.push({ kind: 'tool', text: 'reach()' });
       const status = { kind: 'result', text: 'Building the call graph (Graphify)…' };
       view.log.push(status);
-      draw();
-      try {
+      return work(view, async (signal) => {
         let knowledge = null;
-        try { knowledge = await scanner.knowledge(scanner.files(), scanner.readLines, { signal: controller.signal }); }
-        catch (err) { if (controller.signal.aborted) throw err; /* no graph: analyzeReach reports how to get one */ }
+        try { knowledge = await scanner.knowledge(scanner.files(), scanner.readLines, { signal }); }
+        catch (err) { if (signal.aborted) throw err; /* no graph: analyzeReach reports how to get one */ }
         status.text = 'Tracing findings to entry points…';
         draw();
         const analysis = analyzeReach(state.data, knowledge);
         view.log.push({ kind: 'assistant', text: reachReport(analysis, knowledge) });
-      } catch (err) {
-        how = controller.signal.aborted ? 'Stopped' : 'Failed';
-        view.log.push(controller.signal.aborted ? { kind: 'note', text: 'Stopped.' } : { kind: 'error', text: err.message });
-      }
-      view.log.push({ kind: 'done', text: ending(how, Date.now() - began, 0, Boolean(scanning)) });
-      clearInterval(timer);
-      view.busy = false;
-      running = null;
-      if (!restored) draw();
+      });
     };
     // /lessons: the playbook minutes has built from the findings you accepted or rejected. It is the
     // memory that makes repeat reviews faster — false positives it need not raise again, real patterns to watch.
     const showLessons = () => {
-      if (!scanner?.memory) { log('This is the demo, so there is no project memory.'); return draw(); }
+      if (!scanner?.memory) return log('This is the demo, so there is no project memory.');
       const book = scanner.memory.playbook(30);
       const decided = scanner.memory.decisions().length;
       log(book
         ? `${book}\n\nThese are written from the ${decided} finding(s) you have accepted or rejected. They are given to the model on every scan and swarm, so it repeats fewer mistakes here. /forget keeps them; only deleting a decision drops its lesson.`
         : `No lessons yet. As you accept or reject findings on SECURE CODE REVIEW, minutes writes one short lesson from each and feeds them back on the next scan, so it gets faster on this codebase. ${decided} decision(s) recorded so far.`);
-      draw();
     };
     // Turn the decisions made since the last scan into lessons, so this scan and its swarm benefit from them.
-    const reflectLessons = async (signal, prefs) => {
+    const reflectLessons = async (signal, prefs, say) => {
       if (!scanner?.memory?.reflect) return;
       try {
         const look = (f) => { try { return scanner.readLines(f).join('\n'); } catch { return ''; } };
         const made = await scanner.memory.reflect((text, schema) => scanner.ask(text, schema, signal, undefined, prefs), look);
-        if (made) log(`Learned ${made} lesson(s) from your earlier decisions. See /lessons.`, 'tool');
+        if (made) say(`Learned ${made} lesson(s) from your earlier decisions. See /lessons.`, 'tool');
       } catch { /* lessons are a convenience; never let them stop a scan */ }
     };
     // How many places each kind of bug has here, shown while /code is being typed.
@@ -375,22 +343,29 @@ export function runTui(data, { mcp, onChange = () => {}, onCodeChange = () => {}
     };
     let scanning = null; // AbortController of the scan in progress
     // Rules run first, so every tab fills at once. The model's notes then arrive one by one.
-    const startScan = async (force = false) => {
-      if (!scanner || scanning) return;
+    const startScan = (force = false) => metered(async (used) => {
+      if (!scanner) return;
+      if (scanning) {
+        state = { ...state, flash: `A scan is already running in “${titleOf(state.scanIn)}”.` };
+        return draw();
+      }
       if (scanner.blocked) {
         log(scanner.blocked);
         return draw();
       }
       const controller = (scanning = new AbortController());
       const prefs = state.settings; // one scan talks to one model
-      const [began, before, talking] = [Date.now(), usage.tokens, Boolean(running && state.chat.busy)];
+      const began = Date.now();
+      const view = state.chat; // its lines stay in the chat it was started from
+      const say = (text, kind) => log(text, kind, view);
       let how = 'Scan finished';
-      state = { ...state, scanning: 'scanning…' };
+      view.name ||= 'Scan';
+      state = { ...state, scanning: 'scanning…', scanIn: view };
       draw();
       await new Promise((r) => setImmediate(r));
       try {
         // First fold the decisions you have made since the last scan into the playbook this scan will use.
-        await reflectLessons(controller.signal, prefs);
+        await reflectLessons(controller.signal, prefs, say);
         const files = scanner.files();
         state = { ...state, data: { ...state.data, files }, code: newCodeReview(), graphs: newGraphs(), tickets: newTickets(), redteam: newRedteam() };
         // Progress: a lane of work for each part of the scan, each with its own agents.
@@ -433,38 +408,39 @@ export function runTui(data, { mcp, onChange = () => {}, onCodeChange = () => {}
           onStep: step,
           onEvent: (e) => {
             // What each agent raises and judges shows in the panel's counts, not as a line each.
-            if (e.type === 'step') log(e.text, 'tool');
+            if (e.type === 'step') say(e.text, 'tool');
           },
         });
         if (stats.files && prefs.swarm) {
-          log('Scan done. Sending the swarm over what it found.', 'tool');
+          say('Scan done. Sending the swarm over what it found.', 'tool');
           const board = await runSwarm(prefs, controller.signal, prompt, { chain: true,
-            onEvent: (text) => log(text, 'result'),
+            onEvent: (text) => say(text, 'result'),
             onStep: (s) => { roleStep(progress.lanes, s); state = { ...state, scanning: `swarm · ${ROLES[s.lane].toLowerCase()}` }; draw(); } });
-          log(summary(board).replaceAll('**', ''), 'tool');
+          say(summary(board).replaceAll('**', ''), 'tool');
         }
-        if (stats.files) log('Mark real issues with a in SECURE CODE REVIEW or THREATS. They are listed in TICKETS.');
-        log(stats.files ? `Scan finished. CodeQL alerts: ${stats.alerts}. AI review: ${stats.review.proposed} raised; validation confirmed ${stats.review.confirmed}, left ${stats.review.unproven} unproven, rejected ${stats.review.rejected}. Threats: ${stats.threats}.${stats.left ? ` ${stats.left} file(s) wait for the next scan.` : ''}` : 'No source files to scan.');
-        if (!stats.analysed.length) log('CodeQL did not run, so the review is the model’s alone. Turn it on in SETTINGS and check it is installed.', 'error');
+        if (stats.files) say('Mark real issues with a in SECURE CODE REVIEW or THREATS. They are listed in TICKETS.');
+        say(stats.files ? `Scan finished. CodeQL alerts: ${stats.alerts}. AI review: ${stats.review.proposed} raised; validation confirmed ${stats.review.confirmed}, left ${stats.review.unproven} unproven, rejected ${stats.review.rejected}. Threats: ${stats.threats}.${stats.left ? ` ${stats.left} file(s) wait for the next scan.` : ''}` : 'No source files to scan.');
+        if (!stats.analysed.length) say('CodeQL did not run, so the review is the model’s alone. Turn it on in SETTINGS and check it is installed.', 'error');
         if (scanner.memory) {
           const { reused, asked } = scanner.memory.counts;
           const { change } = stats;
-          log(`Memory: ${reused} answer(s) reused, ${asked} asked.${change ? ` Since the last scan: ${change.added} new, ${change.gone} gone, ${change.same} unchanged.` : ''}`);
+          say(`Memory: ${reused} answer(s) reused, ${asked} asked.${change ? ` Since the last scan: ${change.added} new, ${change.gone} gone, ${change.same} unchanged.` : ''}`);
           Object.assign(scanner.memory.counts, { reused: 0, asked: 0 });
         }
         writeReports(state.data);
-        log('CodeQL misses bugs, and a small local model can explain them wrongly. No findings does not mean the code is safe.');
+        say('CodeQL misses bugs, and a small local model can explain them wrongly. No findings does not mean the code is safe.');
       } catch (err) {
         how = controller.signal.aborted ? 'Scan stopped' : 'Scan failed';
-        log(controller.signal.aborted ? 'Model scan stopped. What it had found is kept.' : `${err.message}`, controller.signal.aborted ? 'note' : 'error');
+        say(controller.signal.aborted ? 'Model scan stopped. What it had found is kept.' : `${err.message}`, controller.signal.aborted ? 'note' : 'error');
       }
       clearInterval(reviewTimer);
       scanning = null;
-      log(ending(how, Date.now() - began, usage.tokens - before, talking || state.chat.busy), 'done');
+      say(ending(how, Date.now() - began, used.tokens), 'done');
       flush(); // what the last second of the scan found
-      state = { ...state, scanning: '', progress: null };
+      state = { ...state, scanning: '', progress: null, scanIn: null };
+      view.unread = true;
       if (!restored) draw();
-    };
+    });
     stopScan = () => scanning?.abort();
     const startReview = async () => {
       const file = state.data.files?.[state.code.file];
@@ -535,7 +511,7 @@ export function runTui(data, { mcp, onChange = () => {}, onCodeChange = () => {}
       if (!restored) draw();
     };
     // PENTEST: scenarios from the results already saved.
-    const buildAttacks = async () => {
+    const buildAttacks = () => metered(async (used) => {
       if (attacking) return;
       const show = (more) => { state = { ...state, redteam: { ...state.redteam, ...more } }; };
       if (!scanner || scanner.blocked) {
@@ -544,7 +520,7 @@ export function runTui(data, { mcp, onChange = () => {}, onCodeChange = () => {}
       }
       const controller = (attacking = new AbortController());
       const prefs = state.settings;
-      const [began, before] = [Date.now(), usage.tokens];
+      const began = Date.now();
       show({ busy: { doing: 'the model is chaining the findings, entry points and threats', since: began }, note: '' });
       attackTimer = setInterval(() => { state.tick++; draw(); }, 100);
       draw();
@@ -564,9 +540,9 @@ export function runTui(data, { mcp, onChange = () => {}, onCodeChange = () => {}
       }
       clearInterval(attackTimer);
       attacking = null;
-      show({ busy: null, note: `${why ? `${why} ` : ''}${ending(how, Date.now() - began, usage.tokens - before, Boolean(scanning))}` });
+      show({ busy: null, note: `${why ? `${why} ` : ''}${ending(how, Date.now() - began, used.tokens)}` });
       if (!restored) draw();
-    };
+    });
     const runTest = async () => {
       if (state.test && state.test.ok === undefined) return;
       const settings = state.settings;
@@ -653,18 +629,20 @@ export function runTui(data, { mcp, onChange = () => {}, onCodeChange = () => {}
       if (!restored) draw();
     };
     const extension = async (kind, rest) => {
+      const view = state.chat;
+      const say = (text, kind) => log(text, kind, view);
       try {
         const args = words(rest);
-        log((kind === 'mcp' ? mcpCommand : skillsCommand)(args), 'note');
+        say((kind === 'mcp' ? mcpCommand : skillsCommand)(args), 'note');
         // Listing also starts the servers, to show what each one offers.
         if (kind === 'mcp' && mcp?.configured && (!args.length || args[0] === 'list' || args[0] === 'add')) {
           draw();
           const found = await mcp.tools();
-          for (const s of found.servers) log(`${s.name}: ${s.tools.length} tool(s): ${s.tools.slice(0, 20).join(', ')}${s.tools.length > 20 ? ', …' : ''}`);
-          for (const failure of found.failures) log(`MCP ${failure}`, 'error');
+          for (const s of found.servers) say(`${s.name}: ${s.tools.length} tool(s): ${s.tools.slice(0, 20).join(', ')}${s.tools.length > 20 ? ', …' : ''}`);
+          for (const failure of found.failures) say(`MCP ${failure}`, 'error');
         }
       } catch (err) {
-        log(err.message, 'error');
+        say(err.message, 'error');
       }
       if (!restored) draw();
     };
@@ -707,25 +685,39 @@ export function runTui(data, { mcp, onChange = () => {}, onCodeChange = () => {}
       if (!restored) draw();
     };
     const onChatKey = (ch, key) => {
+      const moved = rowKey(state, key);
+      if (moved) {
+        state = moved;
+        stopClosed();
+        return draw();
+      }
       // Read when a command is started, so the names offered are current.
       if (ch === '/' && mcp) state.chat.skills = listSkills();
       if (ch === '@' || state.chat.input.includes('@')) state.chat.finds = taggable(state.data);
-      const action = chatKey(state.chat, ch, key, selectedFinding(state));
+      act(chatKey(state.chat, ch, key, selectedFinding(state)));
+      if (!state.chat.pasting) draw();
+    };
+    const act = (action) => {
       countPlaces();
-      if (action?.hunt) startHunt(action.hunt);
+      if (action?.open !== undefined) {
+        state = openChat(state, action.open);
+        act(submit(state.chat, selectedFinding(state))); // what follows /new is asked there straight away
+      } else if (action?.close || action?.reopen) {
+        state = action.close ? closeChat(state) : reopenChat(state);
+        stopClosed();
+      } else if (action?.hunt) startHunt(action.hunt);
       else if (action?.cve) startCve(action.cve);
       else if (action?.reach) startReach();
       else if (action?.lessons) showLessons();
       else if (action?.scan) startScan(true);
-      else if (action === 'stop') running?.abort();
-      else if (action === 'leave' && scanning) scanning.abort();
+      else if (action === 'stop') jobs.get(state.chat)?.abort();
+      else if (action === 'leave' && state.scanIn === state.chat) stopScan();
       else if (action === 'leave') state = update(state, 'escape');
-      else if (action?.clear) chat?.clear();
+      else if (action?.clear) talks.get(state.chat)?.clear();
       else if (action?.forget) log(scanner?.memory ? `Forgot ${scanner.memory.forget()} remembered answer(s). Your decisions are kept; /scan asks the model again.` : 'There is no memory to forget here.');
       else if (action?.extension) extension(action.extension, action.rest);
       else if (action?.send) send(action.send);
       else if (action?.rename) state = { ...state, settings: { ...state.settings, session: action.rename } };
-      if (!state.chat.pasting) draw();
     };
     fail = close;
     const onKey = (ch, key = {}) => {
@@ -801,6 +793,10 @@ export function runTui(data, { mcp, onChange = () => {}, onCodeChange = () => {}
           keep(data);
           state = { ...state, data, tm: model };
           return model.form?.pasting ? undefined : draw();
+        }
+        if (!report && key.ctrl && key.name === 't' && !state.chat.pasting) {
+          state = update(state, 'new-chat');
+          return draw();
         }
         if (state.tab === CHAT && !report) return onChatKey(ch, key);
         if (state.tab === CHAT && report.wheel) {

@@ -66,12 +66,12 @@ const centred = (spans, w) => [[' '.repeat(Math.max(0, Math.floor((w - spans.red
 
 const TITLE = 3; // a gap, the name and the line under it
 
-// The largest clock that fits in `h` lines, or null if neither does.
+// The largest clock that fits in `h` lines, or null if neither does. The gap is the first thing to go.
 export function logoLines(w, h) {
-  const art = [big, small].find((a) => a.length + TITLE <= h);
+  const art = [big, small].find((a) => a.length + TITLE <= h) ?? (small.length + TITLE - 1 <= h ? small : null);
   return art ? [
     ...art.map((spans) => centred(spans, w)),
-    [],
+    ...(art.length + TITLE <= h ? [[]] : []),
     centred([['minutes', 'bold'], ['_', 'orange']], w),
     centred([['threat model and code review', 'dim']], w),
   ] : null;

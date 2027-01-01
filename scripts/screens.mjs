@@ -1,5 +1,6 @@
 // Draws every screen of the app with made-up sample data, as ANSI text, for screenshots.py to turn into PNGs.
 import { initialState, update, render, CHAT, TICKETS, CODE, THREATS, GRAPHS, ARTIFACTS, OVERVIEW, PREFS, HELP } from '../src/ui/view.js';
+import { openChat, showChat } from '../src/ui/chat-tabs.js';
 import { demo, demoFiles } from '../src/ui/demo.js';
 import { threatReport, codeReport, dfdReport, sarif, remediationPlan } from '../src/ui/artifacts.js';
 import { statement } from '../src/scan/statement.js';
@@ -102,6 +103,17 @@ talk.chat.log.push(
   { kind: 'assistant', text: 'Fix the missing ownership check in api/invoices.py first.\n\n- Any signed-in user can read any invoice by changing the ID.\n- The fix is one line:\n\n```\nif inv is None or inv.owner_id != user.id:\n    raise HTTPException(404)\n```\n\nThen bind the SQL parameters in api/orders.py.' },
 );
 
+// Two more chats beside it: one still answering, and one that finished out of sight.
+function chats() {
+  let state = openChat(talk);
+  state.chat.log.push({ kind: 'user', text: 'is the webhook signature checked safely?' });
+  state.chat.busy = true;
+  state = openChat(state);
+  state.chat.log.push({ kind: 'user', text: '/cve' });
+  state.chat.unread = true;
+  return showChat(state, 0);
+}
+
 const agent = (file, doing, seconds) => ({ file, doing, since: Date.now() - seconds * 1000 });
 const ago = (seconds) => Date.now() - seconds * 1000;
 const scanning = start(CHAT, {
@@ -124,7 +136,7 @@ function ticketsScreen() {
 }
 const screens = {
   '01-welcome': start(CHAT),
-  '02-chat': talk,
+  '02-chat': chats(),
   '03-scan-progress': scanning,
   '04-threats': section(2),
   '05-entry-points': section(3),

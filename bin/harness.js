@@ -152,10 +152,10 @@ async function main() {
   let live = data;
   const { createMcp } = await import('../src/model/mcp.js');
   const mcp = createMcp();
-  const chat = createModelChat({ repo, getData: () => live, memory, mcp });
+  const always = new Set(); // MCP tools allowed until you quit, whichever chat you were asked in
   return runTui(data, {
     mcp,
-    onChange: persist, onCodeChange: persistCode, onModelChange: persistModel, chat, modelName: labelOf, testModel: testConnection, listModels, session: values.name ?? repo.name,
+    onChange: persist, onCodeChange: persistCode, onModelChange: persistModel, newTalk: () => createModelChat({ repo, getData: () => live, memory, mcp, always }), modelName: labelOf, testModel: testConnection, listModels, session: values.name ?? repo.name,
     onData: (next) => { live = next; },
     scanner: { memory, files: () => repo.list(), readLines: repo.readLines, ask, investigator: (prefs, onCall) => investigator({ repo, prefs, onCall }), model: idOf, agents: agentsOf, knowledge: buildKnowledge, git: inGit(repo.root), analyze: (files, readLines, options) => analyzeCodeql(repo.root, files, readLines, options), query: (language, ql, files, readLines, options) => runQuery(repo.root, language, ql, files, readLines, options), probe: probeQuery, points: (files, readLines, options) => findPoints(repo.root, files, readLines, options), codeql: (files, readLines, options) => buildCodeql(repo.root, files, readLines, options), blocked: tooBroad ? 'This is your whole home folder or disk. Start minutes inside a project to scan it.' : '' },
   }).finally(() => mcp.close());

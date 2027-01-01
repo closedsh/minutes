@@ -5,6 +5,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { configDir } from '../project/settings.js';
 import { program } from '../project/update.js';
+import { piecesOf } from '../shared/stream.js';
 
 const PROTOCOL = '2025-06-18';
 const NAME = /^[a-zA-Z0-9_-]{1,32}$/;
@@ -147,7 +148,7 @@ function overHttp(server) {
       const events = res.headers.get('content-type')?.includes('text/event-stream');
       let text = '';
       const decoder = new TextDecoder();
-      for await (const piece of res.body) {
+      for await (const piece of piecesOf(res.body, signal)) {
         text += decoder.decode(piece, { stream: true });
         if (text.length > LIMIT) throw new Error('the answer is too large');
         if (!events) continue;
@@ -194,13 +195,31 @@ async function connect(server, signal) {
 
 const schemaOf = (tool) => (tool.inputSchema?.type === 'object' && JSON.stringify(tool.inputSchema).length < 8000 ? tool.inputSchema : { type: 'object', properties: {} });
 
+// Waits for something other chats may be waiting for too: to stop is to give up the wait, not the thing.
+function waitFor(promise, signal) {
+  if (!signal) return promise;
+  signal.throwIfAborted();
+  return new Promise((resolve, reject) => {
+    const stop = () => reject(signal.reason);
+    signal.addEventListener('abort', stop, { once: true });
+    promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', stop));
+  });
+}
+
 // The connections of one session. Each server is started when first needed, and again if its settings change.
 export function createMcp({ servers = readServers } = {}) {
   const open = new Map(); // name -> { key, made }
+  const over = new AbortController(); // ends what is still being started when the session ends
   let named = new Map(); // the name the model uses -> { server, tool }
   const drop = (name) => {
     open.get(name)?.made.then((c) => c.transport.close(), () => {});
     open.delete(name);
+  };
+  const start = (name, server) => {
+    const held = { key: JSON.stringify(server), made: connect(server, over.signal) };
+    held.made.catch(() => { held.dead = true; });
+    open.set(name, held);
+    return held;
   };
   return {
     get configured() { try { return Object.keys(servers()).length > 0; } catch { return false; } },
@@ -211,39 +230,36 @@ export function createMcp({ servers = readServers } = {}) {
       const failures = [];
       const seen = [];
       for (const name of [...open.keys()]) if (!Object.hasOwn(list, name)) drop(name);
-      named = new Map();
       await Promise.all(Object.entries(list).map(async ([name, server]) => {
-        const key = JSON.stringify(server);
-        let held = open.get(name);
-        if (held && (held.key !== key || held.dead)) drop(name);
-        held = open.get(name);
-        if (!held) {
-          open.set(name, (held = { key, made: connect(server, signal) }));
-          held.made.catch(() => { held.dead = true; });
-        }
+        const old = open.get(name);
+        if (old && (old.key !== JSON.stringify(server) || old.dead)) drop(name);
+        const held = open.get(name) ?? start(name, server);
         try {
-          let c = await held.made;
+          let c = await waitFor(held.made, signal);
           if (c.transport.gone) {
-            drop(name);
-            open.set(name, (held = { key, made: connect(server, signal) }));
-            c = await held.made;
+            // Unless another chat has started it again already.
+            if (open.get(name) === held) drop(name);
+            c = await waitFor((open.get(name) ?? start(name, server)).made, signal);
           }
           seen.push([name, c.tools]);
         } catch (err) {
-          held.dead = true;
+          signal?.throwIfAborted();
           failures.push(`${name}: ${err.message}`);
         }
       }));
+      // Swapped in whole, so a reply running in another chat never finds its tools missing.
+      const names = new Map();
       for (const [server, tools] of seen.sort((a, b) => a[0].localeCompare(b[0]))) {
         for (const tool of tools) {
           if (defs.length >= max) break;
           const base = `mcp__${server}__${tool.name}`.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 60);
           let id = base;
-          for (let n = 2; named.has(id); n++) id = `${base}_${n}`;
-          named.set(id, { server, tool: tool.name });
+          for (let n = 2; names.has(id); n++) id = `${base}_${n}`;
+          names.set(id, { server, tool: tool.name });
           defs.push({ type: 'function', function: { name: id, description: `From the MCP server ${server}. ${String(tool.description ?? '').slice(0, 600)}`, parameters: schemaOf(tool) } });
         }
       }
+      named = names;
       const total = seen.reduce((n, [, tools]) => n + tools.length, 0);
       if (total > defs.length) failures.push(`only ${defs.length} of ${total} tools are offered`);
       return { defs, failures, servers: seen.map(([name, tools]) => ({ name, tools: tools.map((t) => t.name) })) };
@@ -251,7 +267,8 @@ export function createMcp({ servers = readServers } = {}) {
     find: (id) => named.get(id),
     forget: drop,
     async call(id, args, signal) {
-      const { server, tool } = named.get(id);
+      const { server, tool } = named.get(id) ?? {};
+      if (!open.has(server)) throw new Error('that MCP server is no longer connected');
       const c = await open.get(server).made;
       const result = await c.request('tools/call', { name: tool, arguments: args }, signal);
       const text = (result.content ?? []).map((part) => (part.type === 'text' ? part.text : part.type === 'resource' ? part.resource?.text ?? '[resource]' : `[${part.type}]`)).join('\n')
@@ -259,6 +276,6 @@ export function createMcp({ servers = readServers } = {}) {
       if (result.isError) throw new Error(text.slice(0, 600));
       return text;
     },
-    close: () => { for (const name of [...open.keys()]) drop(name); },
+    close: () => { over.abort(); for (const name of [...open.keys()]) drop(name); },
   };
 }

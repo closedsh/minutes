@@ -2,3 +2,4 @@ node_modules/
 .harness/
 *.tgz
 bench/results/
+promo/
