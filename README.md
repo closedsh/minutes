@@ -14,12 +14,22 @@ You need:
 - Node.js 20 or later.
 - [Ollama](https://ollama.com/download), if you use the local model.
 
+Install from npm:
+
 ```sh
-curl -fsSL https://closed.sh/minutes/install.sh | sh
+npm install -g @closedsh/minutes-harness
 ollama pull qwen2.5-coder:7b
 ```
 
-[Read the script](install.sh) before you run it. It installs the package with `npm`. It does not use `sudo`.
+This puts a `minutes` command on your `PATH`. Check it with `minutes --version`.
+
+Or use the install script, which does the same with `npm` and does not use `sudo`:
+
+```sh
+curl -fsSL https://closed.sh/minutes/install.sh | sh
+```
+
+[Read the script](install.sh) before you run it.
 
 ## Use the hosted model
 
@@ -40,7 +50,11 @@ minutes update
 ```
 
 This installs the latest version. In a git checkout it runs `git pull` instead, and stops if you have changes that are not committed.
-`minutes --version` shows your version.
+`minutes --version` shows your version. You can also update with npm directly:
+
+```sh
+npm install -g @closedsh/minutes-harness@latest
+```
 
 ## Start
 
