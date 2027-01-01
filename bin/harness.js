@@ -68,6 +68,11 @@ async function main() {
       const board = await swarm({ ask: (prompt, schema) => ask(prompt, schema, undefined, undefined, prefs), investigate: investigator({ repo, prefs }), files: latest.files, readLines: repo.readLines, agents: agentsOf(prefs), chain: true, current: () => latest, apply: (next) => { latest = next; save(); }, onEvent: (text) => console.error(clean(text)) });
       console.error(clean(summary(board).replaceAll('**', '')));
     }
+    if (stats.files) {
+      const { auditDependencies } = await import('../src/scan/cve.js');
+      const { text } = await auditDependencies(repo.list(), repo.readLines);
+      console.error(clean(text.replaceAll('**', '').replaceAll('`', '')));
+    }
     writeReports(latest);
     console.log(`${stats.files} file(s). CodeQL alerts ${stats.alerts}, AI review ${stats.review.proposed} raised, ${stats.review.confirmed} confirmed, ${stats.review.rejected} rejected, threats ${stats.threats}. Reports are in .harness/artifacts.`);
     if (!stats.analysed.length) console.log('CodeQL did not run, so the review is the model’s alone.');

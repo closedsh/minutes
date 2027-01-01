@@ -172,6 +172,20 @@ Press `9` for the PENTEST tab, then `r`. `minutes` takes up to six of the worst 
 
 Your results are kept when you build the scenarios again. You do the testing, on your own test copy. `minutes` runs nothing and sends nothing to any system.
 
+## Known CVEs in dependencies
+
+In Chat, type `/cve`. `minutes` reads the project's lock files, pins every version, and asks [OSV](https://osv.dev) which of them have published advisories. It reports each vulnerable package with the CVE id, how bad it is, and the version that fixes it.
+
+```
+/cve                     check every pinned dependency
+/cve CVE-2021-23337      look a CVE up
+/cve lodash              list advisories for a package
+```
+
+Lock files read: `package-lock.json`, `npm-shrinkwrap.json`, `yarn.lock`, `pnpm-lock.yaml`, `requirements.txt` (only `==` pins), `Pipfile.lock`, `poetry.lock`, `go.sum`, `Cargo.lock`, `Gemfile.lock`, `composer.lock`. A headless `minutes scan` runs the check too.
+
+This is the one feature that needs the network: it sends package names and versions (no code) to OSV. Offline, it says so and the rest of `minutes` still works. Advisories cover only what is published, so a clean result is not proof the dependencies are safe.
+
 ## How the review checks itself
 
 With a proxy model, minutes uses these methods. The local model has too little room for the first two.

@@ -3,6 +3,7 @@ import { carry, fixes, pentestReport, redteamKey, newRedteam } from '../src/ui/r
 import { ending } from '../src/ui/chat-view.js';
 import { CLASSES, classOf } from '../src/scan/classes.js';
 import { places, report } from '../src/scan/hunt.js';
+import { readDependencies, queryPackages, lookup, auditReport, lookupReport, severityOf, auditDependencies } from '../src/scan/cve.js';
 import { swarm, summary as swarmSummary } from '../src/scan/swarm.js';
 import { pieces, SMALL, LARGE } from '../src/scan/model-review.js';
 import { neighbours, behind } from '../src/scan/context.js';
@@ -1862,4 +1863,124 @@ test('PENTEST draws the chain, keeps what you tested, ranks fixes and writes a r
   assert.match(render(update(state, 'f'), 130, 40, { color: false }).join('\n'), /BEST FIXES FIRST[\s\S]*bug 9[\s\S]*in 2 of 2 scenarios/);
   assert.deepEqual(update(state, 'x').pending, { type: 'pentest-report' });
   assert.match(pentestReport(data), /2 scenario\(s\), 1 tested, 1 reproduced[\s\S]*\| 1 \| bug 9 \| `app\.py:9` \| 2 \|[\s\S]*- \[x\] one/);
+});
+
+test('cve: lock files parse into pinned packages', () => {
+  const lines = (s) => s.split('\n');
+  const readLines = (file) => lines(FILES[file] ?? '');
+  const FILES = {
+    'package-lock.json': JSON.stringify({ lockfileVersion: 3, packages: {
+      '': { name: 'app', version: '1.0.0' },
+      'node_modules/lodash': { version: '4.17.4' },
+      'node_modules/a/node_modules/minimist': { version: '0.0.8' },
+    } }),
+    'requirements.txt': '# comment\nflask==1.0\nrequests>=2.0\ndjango == 2.2.1 # pinned\n',
+    'go.sum': 'github.com/gin-gonic/gin v1.6.0 h1:abc=\ngithub.com/gin-gonic/gin v1.6.0/go.mod h1:def=\n',
+    'Cargo.lock': '[[package]]\nname = "time"\nversion = "0.1.42"\n',
+    'Gemfile.lock': 'GEM\n  specs:\n    rack (2.0.5)\n    rails (5.2.0)\nPLATFORMS\n  ruby\n',
+  };
+  const { packages, lockfiles } = readDependencies(Object.keys(FILES), readLines);
+  const has = (name, version, ecosystem) => packages.some((p) => p.name === name && p.version === version && p.ecosystem === ecosystem);
+  assert.ok(has('lodash', '4.17.4', 'npm'));
+  assert.ok(has('minimist', '0.0.8', 'npm'));
+  assert.ok(has('flask', '1.0', 'PyPI'));
+  assert.ok(has('django', '2.2.1', 'PyPI'));
+  assert.ok(!packages.some((p) => p.name === 'requests')); // only == pins
+  assert.ok(has('github.com/gin-gonic/gin', 'v1.6.0', 'Go'));
+  assert.equal(packages.filter((p) => p.name === 'github.com/gin-gonic/gin').length, 1); // /go.mod row dropped
+  assert.ok(has('time', '0.1.42', 'crates.io'));
+  assert.ok(has('rack', '2.0.5', 'RubyGems'));
+  assert.equal(lockfiles.length, 5);
+});
+
+test('cve: severity comes from the label or a bare score', () => {
+  assert.equal(severityOf({ database_specific: { severity: 'CRITICAL' } }), 'critical');
+  assert.equal(severityOf({ database_specific: { severity: 'MODERATE' } }), 'medium');
+  assert.equal(severityOf({ severity: [{ type: 'CVSS_V3', score: '9.8' }] }), 'critical');
+  assert.equal(severityOf({ severity: [{ type: 'CVSS_V3', score: 'CVSS:3.1/AV:N/AC:L' }] }), 'unknown');
+  assert.equal(severityOf({}), 'unknown');
+});
+
+test('cve: queryPackages maps OSV results to findings, worst first', async () => {
+  const calls = [];
+  const fetch = async (url, init) => {
+    calls.push(url);
+    if (url.endsWith('/v1/querybatch')) {
+      const body = JSON.parse(init.body);
+      // Echo a vuln for lodash only, keyed by query order.
+      const results = body.queries.map((q) => (q.package.name === 'lodash' ? { vulns: [{ id: 'GHSA-x' }, { id: 'CVE-low' }] } : {}));
+      return { ok: true, json: async () => ({ results }) };
+    }
+    if (url.includes('/v1/vulns/GHSA-x')) return { ok: true, json: async () => ({ id: 'GHSA-x', aliases: ['CVE-2019-10744'], summary: 'Prototype pollution', database_specific: { severity: 'CRITICAL' }, affected: [{ ranges: [{ events: [{ introduced: '0' }, { fixed: '4.17.12' }] }] }] }) };
+    if (url.includes('/v1/vulns/CVE-low')) return { ok: true, json: async () => ({ id: 'CVE-low', summary: 'minor', database_specific: { severity: 'LOW' } }) };
+    throw new Error(`unexpected ${url}`);
+  };
+  const packages = [{ name: 'safe', version: '1.0.0', ecosystem: 'npm' }, { name: 'lodash', version: '4.17.4', ecosystem: 'npm' }];
+  const { findings, audited, error } = await queryPackages(packages, { fetch });
+  assert.equal(error, '');
+  assert.equal(audited, 2);
+  assert.equal(findings.length, 1);
+  assert.equal(findings[0].name, 'lodash');
+  assert.equal(findings[0].vulns[0].id, 'CVE-2019-10744'); // CVE alias becomes the headline id
+  assert.equal(findings[0].vulns[0].severity, 'critical');
+  assert.equal(findings[0].vulns[0].fixed, '4.17.12');
+  assert.deepEqual(findings[0].vulns.map((v) => v.severity), ['critical', 'low']); // worst first
+});
+
+test('cve: a network failure degrades gracefully, never throws', async () => {
+  const fetch = async () => { throw new Error('getaddrinfo ENOTFOUND api.osv.dev'); };
+  const { findings, error } = await queryPackages([{ name: 'x', version: '1', ecosystem: 'npm' }], { fetch });
+  assert.equal(findings.length, 0);
+  assert.match(error, /Could not reach OSV/);
+  assert.match(auditReport({ findings, audited: 0, error, lockfiles: [] }), /Could not reach OSV/);
+});
+
+test('cve: an aborted check does throw so the UI can say "Stopped"', async () => {
+  const fetch = async () => { const e = new Error('aborted'); e.name = 'AbortError'; throw e; };
+  await assert.rejects(() => queryPackages([{ name: 'x', version: '1', ecosystem: 'npm' }], { fetch }), /aborted/);
+});
+
+test('cve: reports read clearly', () => {
+  const findings = [{ name: 'lodash', version: '4.17.4', ecosystem: 'npm', vulns: [{ id: 'CVE-2019-10744', osvId: 'GHSA-x', aliases: ['GHSA-x'], severity: 'critical', summary: 'Prototype pollution', fixed: '4.17.12' }] }];
+  const audit = auditReport({ findings, audited: 12, error: '', lockfiles: [{ file: 'package-lock.json', count: 12 }] });
+  assert.match(audit, /read 12 package\(s\)/);
+  assert.match(audit, /1 critical/);
+  assert.match(audit, /`lodash@4\.17\.4`/);
+  assert.match(audit, /CVE-2019-10744[\s\S]*fixed in 4\.17\.12/);
+  assert.match(auditReport({ findings: [], audited: 5, error: '', lockfiles: [{ file: 'go.sum', count: 5 }] }), /No known CVEs/);
+  assert.match(auditReport({ findings: [], audited: 0, error: '', lockfiles: [] }), /no lock file/);
+});
+
+test('cve: lookup by id and by package name', async () => {
+  const fetchId = async (url) => (url.includes('/v1/vulns/CVE-2021-23337')
+    ? { ok: true, json: async () => ({ id: 'CVE-2021-23337', summary: 'Command injection in lodash', database_specific: { severity: 'HIGH' }, affected: [{ ranges: [{ events: [{ fixed: '4.17.21' }] }] }] }) }
+    : { ok: false, status: 404 });
+  const byId = await lookup('CVE-2021-23337', { fetch: fetchId });
+  assert.equal(byId.kind, 'id');
+  assert.match(lookupReport(byId, 'CVE-2021-23337'), /Command injection[\s\S]*upgrade to 4\.17\.21[\s\S]*osv\.dev/);
+
+  const miss = await lookup('CVE-0000-0000', { fetch: fetchId });
+  assert.match(lookupReport(miss, 'CVE-0000-0000'), /No advisory/);
+
+  const fetchPkg = async () => ({ ok: true, json: async () => ({ vulns: [{ id: 'GHSA-a', summary: 'one', database_specific: { severity: 'LOW' } }] }) });
+  const byName = await lookup('lodash', { fetch: fetchPkg });
+  assert.equal(byName.kind, 'package');
+  assert.match(lookupReport(byName, 'lodash'), /1 advisory\(ies\)/);
+});
+
+test('cve: audit reports progress phases for a status line', async () => {
+  const steps = [];
+  const onStep = (s) => steps.push(s.phase);
+  const fetch = async (url, init) => {
+    if (url.endsWith('/v1/querybatch')) {
+      const body = JSON.parse(init.body);
+      return { ok: true, json: async () => ({ results: body.queries.map((q) => (q.package.name === 'lodash' ? { vulns: [{ id: 'CVE-x' }] } : {})) }) };
+    }
+    return { ok: true, json: async () => ({ id: 'CVE-x', summary: 's', database_specific: { severity: 'HIGH' } }) };
+  };
+  const readLines = () => ['{"lockfileVersion":3,"packages":{"node_modules/lodash":{"version":"4.17.4"}}}'];
+  await auditDependencies(['package-lock.json'], readLines, { fetch, onStep });
+  assert.deepEqual(steps.slice(0, 2), ['read', 'found']);
+  assert.ok(steps.includes('query'));
+  assert.ok(steps.includes('details'));
 });

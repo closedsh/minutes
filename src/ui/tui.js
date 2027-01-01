@@ -9,6 +9,7 @@ import { hashOf } from '../shared/hash.js';
 import { chatKey, chatEvent, ending } from './chat-view.js';
 import { CLASSES, classOf } from '../scan/classes.js';
 import { places, report } from '../scan/hunt.js';
+import { auditDependencies, lookup, lookupReport } from '../scan/cve.js';
 import { swarm, summary, ROLES } from '../scan/swarm.js';
 import { taggable } from './code-review.js';
 import { words, mcpCommand, skillsCommand } from '../model/extensions.js';
@@ -245,6 +246,49 @@ export function runTui(data, { mcp, onChange = () => {}, onCodeChange = () => {}
       view.log.push({ kind: 'done', text: ending(how, Date.now() - began, usage.tokens - before, scanned || Boolean(scanning)) });
       clearInterval(timer);
       state = { ...state, hunting: null };
+      view.busy = false;
+      running = null;
+      if (!restored) draw();
+    };
+    // /cve: with no argument, audit the dependencies in the project's lock files against OSV; with a
+    // CVE id or package name, look that up. Needs network; offline it says so instead of failing.
+    const startCve = async ({ query }) => {
+      const view = state.chat;
+      if (!scanner || scanner.blocked) {
+        log(scanner?.blocked ?? 'This is the demo, so no project is loaded.');
+        return draw();
+      }
+      view.busy = true;
+      const controller = (running = new AbortController());
+      timer = setInterval(() => { state.tick++; draw(); }, 100);
+      const began = Date.now();
+      let how = 'Finished';
+      view.log.push({ kind: 'tool', text: query ? `cve(${query})` : 'cve()' });
+      // One status line that is rewritten as the check moves through its phases.
+      const status = { kind: 'result', text: query ? `Looking up ${query} on OSV…` : 'Reading lock files…' };
+      view.log.push(status);
+      const say = (text) => { status.text = text; draw(); };
+      const onStep = (s) => {
+        if (s.phase === 'found') say(s.packages ? `Found ${s.packages} package(s) in ${s.lockfiles.length} lock file(s). Asking OSV…` : 'No lock files found.');
+        else if (s.phase === 'query') say(`Asking OSV about ${s.packages} package(s)${s.total > 1 ? ` (batch ${s.n + 1}/${s.total})` : ''}…`);
+        else if (s.phase === 'details') say(`Reading advisory details (${s.n + 1}/${s.total})…`);
+      };
+      draw();
+      try {
+        const opts = { signal: controller.signal, onStep };
+        if (query) {
+          const result = await lookup(query, opts);
+          view.log.push({ kind: 'assistant', text: lookupReport(result, query) });
+        } else {
+          const { text } = await auditDependencies(scanner.files(), scanner.readLines, opts);
+          view.log.push({ kind: 'assistant', text });
+        }
+      } catch (err) {
+        how = controller.signal.aborted ? 'Stopped' : 'Failed';
+        view.log.push(controller.signal.aborted ? { kind: 'note', text: 'Stopped.' } : { kind: 'error', text: err.message });
+      }
+      view.log.push({ kind: 'done', text: ending(how, Date.now() - began, 0, Boolean(scanning)) });
+      clearInterval(timer);
       view.busy = false;
       running = null;
       if (!restored) draw();
@@ -596,6 +640,7 @@ export function runTui(data, { mcp, onChange = () => {}, onCodeChange = () => {}
       const action = chatKey(state.chat, ch, key, selectedFinding(state));
       countPlaces();
       if (action?.hunt) startHunt(action.hunt);
+      else if (action?.cve) startCve(action.cve);
       else if (action?.scan) startScan(true);
       else if (action === 'stop') running?.abort();
       else if (action === 'leave' && scanning) scanning.abort();
