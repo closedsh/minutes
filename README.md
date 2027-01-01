@@ -1,6 +1,6 @@
 # minutes
 
-minutes is a terminal app for threat models and secure code review.
+minutes is a harness for threat models and secure code review.
 It reads your project, asks a language model, and shows the results on one screen.
 
 ![Threat model screen](assets/04-threats.png)
@@ -52,10 +52,10 @@ This installs the latest version. In a git checkout it runs `git pull` instead, 
 
 | Command | Result |
 |---|---|
-| `minutes` | Opens the app on the current folder. |
-| `minutes <folder>` | Opens the app on that folder. |
-| `minutes scan <folder>` | Scans and writes reports. The app does not open. |
-| `minutes demo` | Opens the app with sample data. |
+| `minutes` | Opens the harness on the current folder. |
+| `minutes <folder>` | Opens the harness on that folder. |
+| `minutes scan <folder>` | Scans and writes reports. The harness does not open. |
+| `minutes demo` | Opens the harness with sample data. |
 
 ## What a scan does
 
