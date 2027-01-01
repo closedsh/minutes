@@ -424,7 +424,9 @@ export function frame(state, cols, rowCount) {
   if (titles) out.push(titles);
   if (titles && code?.bar) out.push(rule('├', '┼', '┤'));
   for (let i = 0; i < height; i++) {
-    out.push([bar, ...shown.flatMap((_, c) => [...fit([[' ', ''], ...(blocks[c][i] ?? [])], widths[c]), after(c)])]);
+    const [, look, target] = blocks[0][i]?.[0] ?? [];
+    if (target?.rule) out.push([['├', 'frame'], ['─'.repeat(w), look], ['┤', 'frame']]);
+    else out.push([bar, ...shown.flatMap((_, c) => [...fit([[' ', ''], ...(blocks[c][i] ?? [])], widths[c]), after(c)])]);
   }
   out.push(rule('├', '┴', '┤'),
     state.flash ? full([[' ✓', 'tealBold'], [` ${state.flash}`, 'dim']]) : full(spread((state.picker ? [['↑↓', 'move'], ['Enter', 'choose'], ['Esc', 'cancel']] : state.edit ? [['Enter', 'save'], ['Esc', 'cancel'], ['Ctrl+U', 'clear']] : state.tab === TICKETS && state.tickets.form ? [['Enter', 'next / save'], ['↑↓', 'field'], ['← →', 'choose'], ['Ctrl+S', 'save'], ['Esc', 'cancel']] : state.tab === THREATS ? threatHints(state) : finding ? [['Esc', 'back'], ['[ ]', 'tab'], ['a', 'accept'], ['f', 'false+'], ['n/p', 'next'], ['u', 'undo'], ['c', 'fix→Claude'], ['q', 'quit']] : state.tab === PREFS && state.pref.section !== GENERAL ? prefHints(state.pref) : state.local && state.tab === CODE ? [['r', 'rescan'], ...HINTS[CODE].slice(1)] : HINTS[state.tab])

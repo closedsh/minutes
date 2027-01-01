@@ -315,17 +315,18 @@ export function chatLines(chat, w, h, { model, tick = 0, progress, place = '' })
   chat.unread = false; // you are looking at it
   // Show the end of a long input, where the cursor is.
   let shown = chat.input;
-  while (width(shown) > inner - 5) shown = [...shown].slice(1).join('');
-  const style = chat.busy && !chat.ask ? 'dim' : 'brand';
+  while (width(shown) > w - 4) shown = [...shown].slice(1).join('');
+  // The lines above and below the input. The screen draws them from edge to edge, joined to its frame.
+  const line = [['─'.repeat(w), chat.busy && !chat.ask ? 'dim' : 'brand', { rule: true }]];
   const box = [
     ...(progress ? progressLines(progress, w, tick, Math.max(6, h - 8)) : []),
     ...(hunting ? progressLines(hunting, w, tick, Math.max(6, h - (progress ? 20 : 8))) : []),
     ...suggestionLines(chat, inner, h - 5),
     chat.busy ? [chat.ask ? [' ? answer yes, no or always ', 'amber'] : [` ${SPIN[tick % SPIN.length]} working… `, 'amber'], ['Esc stops  ·  Ctrl+T opens another chat', 'dim']] : [],
-    [[`╭${'─'.repeat(inner - 2)}╮`, style]],
-    [['│', style], ...fit([[' ❯ ', 'brand'], [shown, ''], [' ', 'cursor'], [chat.input ? '' : ' ask about the code, or /help', 'dim']], inner - 2), ['│', style]],
-    [[`╰${'─'.repeat(inner - 2)}╯`, style]],
-    [[` ${model}`, 'purple'], [place && `  ·  ${place}`, 'tealBold'], ['  ·  reads your files; MCP tools ask before they run', 'dim'], [chat.tokens ? `  ·  ${chat.tokens.toLocaleString('en-US')} tokens` : '', 'dim']],
+    line,
+    fit([['❯ ', 'brand'], [shown, ''], [' ', 'cursor'], [chat.input ? '' : ' ask about the code, or /help', 'dim']], w),
+    line,
+    [[model, 'purple'], [place && `  ·  ${place}`, 'tealBold'], ['  ·  reads your files; MCP tools ask before they run', 'dim'], [chat.tokens ? `  ·  ${chat.tokens.toLocaleString('en-US')} tokens` : '', 'dim']],
   ].slice(-h); // on a short screen the input is what has to stay
   const room = Math.max(0, h - box.length);
   const lines = transcript(chat, inner);

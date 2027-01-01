@@ -2149,6 +2149,8 @@ const said = (state, text) => { state.chat.log.push({ kind: 'user', text }); ret
 test('chats open beside each other like the tabs of a browser', () => {
   let state = initialState(demo);
   assert.match(chatRowOf(state), /^│ ▸ New chat +│  \+ /); // the only chat has nothing to close
+  // The lines around the input run into the frame, at every width.
+  for (const w of [40, 80, 120]) assert.match(render(state, w, 30).join('\n'), new RegExp(`\n├─{${w - 2}}┤\n│ ❯ .*│\n├─{${w - 2}}┤\n│ demo, no model`));
   const first = said(state, '/cve').chat;
   first.log.push({ kind: 'user', text: 'why is the invoice lookup critical?' });
   state = clickChat(state, '+');
