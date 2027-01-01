@@ -3,7 +3,8 @@ import { carry, fixes, pentestReport, redteamKey, newRedteam } from '../src/ui/r
 import { ending } from '../src/ui/chat-view.js';
 import { CLASSES, classOf } from '../src/scan/classes.js';
 import { places, report } from '../src/scan/hunt.js';
-import { readDependencies, queryPackages, lookup, auditReport, lookupReport, severityOf, auditDependencies } from '../src/scan/cve.js';
+import { readDependencies, queryPackages, lookup, auditReport, lookupReport, severityOf, auditDependencies, priority, actNow } from '../src/scan/cve.js';
+import { analyzeReach, reachReport, containingSymbol } from '../src/scan/reach.js';
 import { swarm, summary as swarmSummary } from '../src/scan/swarm.js';
 import { pieces, SMALL, LARGE } from '../src/scan/model-review.js';
 import { neighbours, behind } from '../src/scan/context.js';
@@ -1983,4 +1984,106 @@ test('cve: audit reports progress phases for a status line', async () => {
   assert.deepEqual(steps.slice(0, 2), ['read', 'found']);
   assert.ok(steps.includes('query'));
   assert.ok(steps.includes('details'));
+});
+
+test('cve: enrichment flags KEV, EPSS and PoC, and ranks the urgent first', async () => {
+  const KEV = 'known_exploited';
+  const EPSS = 'api.first.org';
+  const fetch = async (url, init) => {
+    if (url.includes('/v1/querybatch')) {
+      const body = JSON.parse(init.body);
+      return { ok: true, json: async () => ({ results: body.queries.map((q) => ({
+        lib: { vulns: [{ id: 'CVE-LIB' }] }, hot: { vulns: [{ id: 'CVE-HOT' }] },
+      }[q.package.name] ?? {})) }) };
+    }
+    if (url.includes('/v1/vulns/CVE-HOT')) return { ok: true, json: async () => ({ id: 'CVE-HOT', aliases: [], summary: 'remote code execution', database_specific: { severity: 'CRITICAL' }, references: [{ type: 'EVIDENCE', url: 'https://exploit-db.com/x' }], affected: [{ ranges: [{ events: [{ fixed: '2.0.0' }] }] }] }) };
+    if (url.includes('/v1/vulns/CVE-LIB')) return { ok: true, json: async () => ({ id: 'CVE-LIB', aliases: [], summary: 'minor', database_specific: { severity: 'HIGH' } }) };
+    if (url.includes(KEV)) return { ok: true, json: async () => ({ vulnerabilities: [{ cveID: 'CVE-HOT' }] }) };
+    if (url.includes(EPSS)) return { ok: true, json: async () => ({ data: [{ cve: 'CVE-HOT', epss: '0.97', percentile: '0.99' }, { cve: 'CVE-LIB', epss: '0.02', percentile: '0.4' }] }) };
+    throw new Error(`unexpected ${url}`);
+  };
+  const packages = [{ name: 'lib', version: '1', ecosystem: 'npm' }, { name: 'hot', version: '1', ecosystem: 'npm' }];
+  const { findings } = await queryPackages(packages, { fetch });
+  assert.equal(findings[0].name, 'hot'); // KEV package ranked first despite alphabetical order
+  const hot = findings[0].vulns[0];
+  assert.equal(hot.kev, true);
+  assert.equal(hot.poc, true);
+  assert.equal(hot.epss.score, 0.97);
+  const lib = findings[1].vulns[0];
+  assert.equal(lib.kev, false);
+  assert.ok(priority(findings[0]) > priority(findings[1]));
+  assert.match(actNow(findings[0]), /actively exploited \(CISA KEV\): CVE-HOT/);
+  assert.equal(actNow(findings[1]), '');
+  const report = auditReport({ findings, audited: 2, error: '', lockfiles: [{ file: 'package-lock.json', count: 2 }] });
+  assert.match(report, /Act now \(1\):[\s\S]*`hot@1` → 2\.0\.0: actively exploited/);
+  assert.match(report, /⚠ KEV, EPSS 97%, PoC/);
+});
+
+test('cve: enrichment is best-effort — KEV down does not lose findings or EPSS', async () => {
+  const fetch = async (url, init) => {
+    if (url.includes('/v1/querybatch')) { const b = JSON.parse(init.body); return { ok: true, json: async () => ({ results: b.queries.map(() => ({ vulns: [{ id: 'CVE-A' }] })) }) }; }
+    if (url.includes('/v1/vulns/')) return { ok: true, json: async () => ({ id: 'CVE-A', aliases: [], summary: 's', database_specific: { severity: 'HIGH' } }) };
+    if (url.includes('known_exploited')) return { ok: false, status: 503 };
+    if (url.includes('api.first.org')) return { ok: true, json: async () => ({ data: [{ cve: 'CVE-A', epss: '0.3', percentile: '0.9' }] }) };
+    throw new Error('x');
+  };
+  const { findings, error } = await queryPackages([{ name: 'p', version: '1', ecosystem: 'npm' }], { fetch });
+  assert.equal(error, '');
+  assert.equal(findings.length, 1);
+  assert.equal(findings[0].vulns[0].kev, false); // KEV unknown, left false
+  assert.equal(findings[0].vulns[0].epss.score, 0.3); // EPSS still attached
+});
+
+test('reach: traces findings to entry points over the call graph', () => {
+  // handler (entry, line 1) -> service (line 20) -> raw_query (sink, line 40); orphan (line 60) has no caller.
+  const sym = (id, name, file, line, calls = []) => ({ id, name, file, line, calls, calledBy: [] });
+  const symbols = new Map([
+    ['h', sym('h', 'handler', 'api.js', 1, ['s'])],
+    ['s', sym('s', 'service', 'api.js', 20, ['q'])],
+    ['q', sym('q', 'raw_query', 'api.js', 40)],
+    ['o', sym('o', 'orphan', 'api.js', 60, ['q2'])],
+    ['q2', sym('q2', 'dead_sink', 'api.js', 80)],
+  ]);
+  for (const s of symbols.values()) for (const c of s.calls) symbols.get(c).calledBy.push(s.id);
+  const byFile = new Map([['api.js', [...symbols.values()].sort((a, b) => a.line - b.line)]]);
+  const knowledge = { symbols, byFile, calls: 4 };
+
+  assert.equal(containingSymbol(knowledge, 'api.js', 45).id, 'q'); // line 45 is inside raw_query
+  assert.equal(containingSymbol(knowledge, 'api.js', 1).id, 'h');
+
+  const data = {
+    entries: [{ id: 'EN1', name: 'POST /run', route: 'POST /run', file: 'api.js', line: 3 }],
+    findings: [
+      { title: 'SQLi', severity: 'critical', file: 'api.js', startLine: 41 },   // reachable via handler
+      { title: 'Dead SQLi', severity: 'high', file: 'api.js', startLine: 81 },   // only orphan calls it
+      { title: 'Ghost', severity: 'low', file: 'other.js', startLine: 5 },       // not in the graph
+    ],
+    codeResults: {},
+  };
+  const a = analyzeReach(data, knowledge);
+  assert.ok(a.ready);
+  assert.equal(a.totals.reachable, 1);
+  assert.equal(a.totals['no-path'], 1);
+  assert.equal(a.totals.unknown, 1);
+  const sqli = a.rows.find((r) => r.finding.title === 'SQLi');
+  assert.equal(sqli.status, 'reachable');
+  assert.equal(sqli.via.route, 'POST /run');
+  assert.deepEqual(sqli.path, ['h', 's', 'q']);
+  assert.equal(a.rows.find((r) => r.finding.title === 'Dead SQLi').status, 'no-path');
+  assert.equal(a.rows.find((r) => r.finding.title === 'Ghost').status, 'unknown');
+
+  const report = reachReport(a, knowledge);
+  assert.match(report, /1 reachable, 1 with no path/);
+  assert.match(report, /SQLi `api\.js:41`[\s\S]*reachable from \*\*POST \/run\*\* in 2 call\(s\)/);
+  assert.match(report, /handler \(api\.js:1\) → service \(api\.js:20\) → raw_query \(api\.js:40\)/);
+  // Reachable critical sorts above the no-path and unknown ones.
+  assert.ok(report.indexOf('SQLi `api.js:41`') < report.indexOf('Dead SQLi'));
+});
+
+test('reach: degrades without a call graph', () => {
+  const withFindings = analyzeReach({ findings: [{ title: 'x', file: 'a.js', startLine: 1 }], codeResults: {} }, null);
+  assert.equal(withFindings.ready, false);
+  assert.match(reachReport(withFindings, null), /needs the call graph[\s\S]*graphifyy/);
+  const noFindings = analyzeReach({ findings: [], codeResults: {} }, null);
+  assert.match(reachReport(noFindings, null), /no findings yet/i);
 });

@@ -228,6 +228,13 @@ function headlineId(vuln) {
   return cve ?? vuln.id;
 }
 
+// Somewhere OSV links a working exploit or proof of concept: a reference marked as evidence, or whose
+// URL is one of the usual exploit hosts. Not proof one exists, but a strong hint one is public.
+const POC_HOST = /exploit-db\.com|packetstorm|metasploit|github\.com\/[^/]+\/(?:poc|cve-|exploit)|\/poc\b|\bexploit\b/i;
+function hasPoc(vuln) {
+  return (vuln.references ?? []).some((r) => r?.type === 'EVIDENCE' || (r?.url && POC_HOST.test(r.url)));
+}
+
 function tidyVuln(vuln, name) {
   return {
     id: headlineId(vuln),
@@ -236,6 +243,10 @@ function tidyVuln(vuln, name) {
     severity: severityOf(vuln),
     summary: clean(vuln.summary) || clean(vuln.details).slice(0, 200) || '(no summary)',
     fixed: fixedVersion(vuln, name),
+    cve: /^CVE-/i.test(headlineId(vuln)) ? headlineId(vuln) : null,
+    poc: hasPoc(vuln),
+    kev: false, // set by enrich(): the CVE is in CISA's Known Exploited Vulnerabilities catalog
+    epss: null, // set by enrich(): { score, percentile } from FIRST's EPSS model
   };
 }
 
@@ -249,6 +260,7 @@ function mergeById(vulns) {
     if (RANK[v.severity] > RANK[prev.severity]) prev.severity = v.severity;
     if (!prev.fixed && v.fixed) prev.fixed = v.fixed;
     if (v.summary.length > prev.summary.length) prev.summary = v.summary;
+    prev.poc = prev.poc || v.poc;
     prev.aliases = [...new Set([...prev.aliases, ...v.aliases])].filter((a) => a !== v.id);
   }
   return [...by.values()].sort((a, b) => RANK[b.severity] - RANK[a.severity]);
@@ -311,11 +323,82 @@ export async function queryPackages(packages, options = {}) {
     const vulns = mergeById((r?.vulns ?? []).map((v) => tidyVuln(details.get(v.id) ?? v, packages[i].name)));
     if (vulns.length) findings.push({ ...packages[i], vulns });
   });
-  findings.sort((a, b) => RANK[worst(b)] - RANK[worst(a)] || a.name.localeCompare(b.name));
+  // Add real-world exploit intelligence (which CVEs are actively exploited, and how likely each is to be),
+  // best-effort: a failure here leaves the findings as they are rather than losing the whole audit.
+  if (options.enrich !== false) {
+    try { await enrich(findings, { ...options, onStep }); } catch (err) { if (err?.name === 'AbortError') throw err; }
+  }
+  findings.sort((a, b) => priority(b) - priority(a) || RANK[worst(b)] - RANK[worst(a)] || a.name.localeCompare(b.name));
   return { findings, audited: packages.length, error: '' };
 }
 
 const worst = (finding) => finding.vulns.reduce((w, v) => (RANK[v.severity] > RANK[w] ? v.severity : w), 'unknown');
+
+// --- exploit intelligence (CISA KEV + FIRST EPSS) ---------------------------------------------
+const KEV_URL = 'https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json';
+const EPSS_URL = 'https://api.first.org/data/v1/epss';
+
+// The CISA Known Exploited Vulnerabilities catalog as a Set of CVE ids. Downloaded once per audit.
+async function knownExploited({ fetch = globalThis.fetch, signal } = {}) {
+  const res = await fetch(KEV_URL, { signal });
+  if (!res.ok) throw httpError(res.status);
+  const data = await res.json();
+  return new Set((data.vulnerabilities ?? []).map((v) => v.cveID));
+}
+
+// EPSS is the probability a CVE will be exploited in the next 30 days (0-1), with its percentile rank.
+async function epssScores(cves, { fetch = globalThis.fetch, signal } = {}) {
+  const scores = new Map();
+  for (const group of chunk([...new Set(cves)], 100)) {
+    const res = await fetch(`${EPSS_URL}?cve=${group.join(',')}`, { signal });
+    if (!res.ok) throw httpError(res.status);
+    const data = await res.json();
+    for (const row of data.data ?? []) scores.set(row.cve, { score: Number(row.epss), percentile: Number(row.percentile) });
+  }
+  return scores;
+}
+
+// Attach KEV membership and EPSS to every CVE in the findings, in place. KEV and EPSS are fetched
+// independently, so one being down does not cost the other.
+export async function enrich(findings, options = {}) {
+  const cves = findings.flatMap((f) => f.vulns.map((v) => v.cve).filter(Boolean));
+  if (!cves.length) return findings;
+  options.onStep?.({ phase: 'intel', total: cves.length });
+  const [kev, epss] = await Promise.all([
+    knownExploited(options).catch((e) => { if (e?.name === 'AbortError') throw e; return null; }),
+    epssScores(cves, options).catch((e) => { if (e?.name === 'AbortError') throw e; return null; }),
+  ]);
+  for (const f of findings) for (const v of f.vulns) if (v.cve) {
+    if (kev) v.kev = kev.has(v.cve);
+    if (epss && epss.has(v.cve)) v.epss = epss.get(v.cve);
+  }
+  return findings;
+}
+
+// How loudly a package demands attention: actively exploited first, then likely-to-be, then severity,
+// nudged up when a fix exists (easy to act on) or a public exploit is linked.
+export function priority(finding) {
+  return Math.max(0, ...finding.vulns.map((v) => {
+    let p = RANK[v.severity];
+    if (v.kev) p += 100;                       // in CISA KEV: known exploited in the wild
+    if (v.epss?.score >= 0.5) p += 20;          // better-than-even chance of exploitation
+    else if (v.epss?.score >= 0.1) p += 8;
+    if (v.poc) p += 4;                          // a proof of concept is linked
+    if (v.fixed) p += 1;
+    return p;
+  }));
+}
+
+// A one-line reason this package is urgent, or '' if it is ordinary.
+export function actNow(finding) {
+  const kev = finding.vulns.filter((v) => v.kev);
+  if (kev.length) return `actively exploited (CISA KEV): ${kev.map((v) => v.id).join(', ')}`;
+  const likely = finding.vulns.filter((v) => v.epss?.score >= 0.5).sort((a, b) => b.epss.score - a.epss.score);
+  if (likely.length) return `high exploitation likelihood (EPSS ${pct(likely[0].epss.score)}): ${likely[0].id}`;
+  return '';
+}
+
+const pct = (x) => `${Math.round(x * 100)}%`;
 const reach = (err) => `Could not reach OSV (${err.message}). A CVE check needs network access; the rest of minutes works offline.`;
 
 // Look a CVE or advisory up by id, or search OSV for a package by name.
@@ -324,7 +407,9 @@ export async function lookup(query, options = {}) {
   if (/^(CVE-|GHSA-|[A-Z]+-)\d|^(GHSA|PYSEC|RUSTSEC|GO)-/i.test(q)) {
     try {
       const vuln = await get(`/v1/vulns/${encodeURIComponent(q)}`, options);
-      return { kind: 'id', vuln: tidyVuln(vuln, ''), raw: vuln, error: '' };
+      const tidy = tidyVuln(vuln, '');
+      if (options.enrich !== false) try { await enrich([{ vulns: [tidy] }], options); } catch (e) { if (e?.name === 'AbortError') throw e; }
+      return { kind: 'id', vuln: tidy, raw: vuln, error: '' };
     } catch (err) {
       if (err?.name === 'AbortError') throw err;
       return { kind: 'id', vuln: null, error: /HTTP 404/.test(err.message) ? `No advisory with id ${q} was found.` : reach(err) };
@@ -333,6 +418,7 @@ export async function lookup(query, options = {}) {
   try {
     const data = await post('/v1/query', { package: { name: q } }, options);
     const vulns = mergeById((data.vulns ?? []).map((v) => tidyVuln(v, q)));
+    if (options.enrich !== false) try { await enrich([{ vulns }], options); } catch (e) { if (e?.name === 'AbortError') throw e; }
     return { kind: 'package', name: q, vulns, error: '' };
   } catch (err) {
     if (err?.name === 'AbortError') throw err;
@@ -345,6 +431,9 @@ export async function lookup(query, options = {}) {
 const badge = (s) => (s === 'unknown' ? '' : `${s} `);
 const fixNote = (v) => (v.fixed ? `fixed in ${v.fixed}` : 'no fix listed');
 const aliasNote = (v) => (v.aliases.length ? ` (${v.aliases.slice(0, 3).join(', ')})` : '');
+// The exploit-intelligence tags shown after a CVE id: actively exploited, how likely, public PoC.
+const intel = (v) => [v.kev ? '⚠ KEV' : '', v.epss ? `EPSS ${pct(v.epss.score)}` : '', v.poc ? 'PoC' : ''].filter(Boolean).join(', ');
+const intelNote = (v) => { const t = intel(v); return t ? ` [${t}]` : ''; };
 
 // The markdown shown in chat after a dependency audit.
 export function auditReport({ findings, audited, error, lockfiles }) {
@@ -356,12 +445,18 @@ export function auditReport({ findings, audited, error, lockfiles }) {
   const tally = order.filter((s) => counts[s]).map((s) => `${counts[s]} ${s}`).join(', ') || 'none';
   const head = `**Dependency CVE check** (OSV): read ${audited} package(s) from ${where}. ${findings.length} package(s) with advisories — ${tally}.`;
   if (!findings.length) return `${head}\n\nNo known CVEs in the pinned versions. Advisories cover only what is published, so this is not proof the dependencies are safe.`;
+  // Packages with exploit intelligence go first, so "fix these now" is not buried under low-risk noise.
+  const urgent = findings.map((f) => [f, actNow(f)]).filter(([, why]) => why);
+  const act = urgent.length
+    ? ['', `**Act now (${urgent.length}):**`, ...urgent.map(([f, why]) => `- \`${f.name}@${f.version}\`${f.vulns[0].fixed ? ` → ${f.vulns[0].fixed}` : ''}: ${why}`)]
+    : [];
   const lines = findings.slice(0, 40).map((f) => {
-    const vulns = f.vulns.map((v) => `  - ${badge(v.severity)}\`${v.id}\`${aliasNote(v)}: ${v.summary.replace(/\s+/g, ' ').slice(0, 160)} — ${fixNote(v)}`);
+    const vulns = f.vulns.map((v) => `  - ${badge(v.severity)}\`${v.id}\`${aliasNote(v)}${intelNote(v)}: ${v.summary.replace(/\s+/g, ' ').slice(0, 160)} — ${fixNote(v)}`);
     return [`- \`${f.name}@${f.version}\` (${f.ecosystem})`, ...vulns].join('\n');
   });
-  return [head, '', ...lines, ...(findings.length > 40 ? [`\n…and ${findings.length - 40} more package(s).`] : []),
-    '\nOSV reports published advisories only; a clean result is not proof of safety. Upgrade to the fixed version where one is listed.'].join('\n');
+  return [head, ...act, '', ...lines, ...(findings.length > 40 ? [`\n…and ${findings.length - 40} more package(s).`] : []),
+    '\n⚠ KEV = in CISA\u2019s actively-exploited catalog. EPSS = chance of exploitation in the next 30 days. PoC = a public exploit is linked.',
+    'OSV reports published advisories only; a clean result is not proof of safety. Upgrade to the fixed version where one is listed.'].join('\n');
 }
 
 // The markdown shown in chat for a /cve lookup.
@@ -369,13 +464,16 @@ export function lookupReport(result, query) {
   if (result.error) return `**CVE lookup** (${query}): ${result.error}`;
   if (result.kind === 'id') {
     const v = result.vuln;
-    return [`**${v.id}**${aliasNote(v)} — ${badge(v.severity).trim() || 'severity unknown'}`, '', v.summary, '',
+    const tag = intel(v);
+    return [`**${v.id}**${aliasNote(v)} — ${badge(v.severity).trim() || 'severity unknown'}${tag ? ` · ${tag}` : ''}`, '', v.summary, '',
+      ...(v.kev ? ['This CVE is in CISA\u2019s Known Exploited Vulnerabilities catalog — it is being exploited in the wild.'] : []),
+      ...(v.epss ? [`EPSS: ${pct(v.epss.score)} chance of exploitation in the next 30 days (${pct(v.epss.percentile)} percentile).`] : []),
       `Fix: ${v.fixed ? `upgrade to ${v.fixed}` : 'no fixed version listed'}.`,
       `Details: https://osv.dev/vulnerability/${encodeURIComponent(v.osvId)}`].join('\n');
   }
   const { name, vulns } = result;
   if (!vulns.length) return `**CVE lookup** (${name}): OSV lists no advisories for this package. Check the spelling and ecosystem, or give a version to audit with /cve.`;
-  const lines = vulns.slice(0, 20).map((v) => `- ${badge(v.severity)}\`${v.id}\`${aliasNote(v)}: ${v.summary.replace(/\s+/g, ' ').slice(0, 160)} — ${fixNote(v)}`);
+  const lines = vulns.slice(0, 20).map((v) => `- ${badge(v.severity)}\`${v.id}\`${aliasNote(v)}${intelNote(v)}: ${v.summary.replace(/\s+/g, ' ').slice(0, 160)} — ${fixNote(v)}`);
   return [`**CVE lookup** (${name}): ${vulns.length} advisory(ies) across all versions. Give a version to see which apply: \`/cve\` audits the pinned versions in your lock files.`, '', ...lines,
     ...(vulns.length > 20 ? [`\n…and ${vulns.length - 20} more.`] : [])].join('\n');
 }

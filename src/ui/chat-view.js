@@ -6,12 +6,12 @@ import { ROLES } from '../scan/swarm.js';
 
 export const newChat = () => ({ input: '', log: [], busy: false, scroll: 0, tokens: 0, pasting: false });
 
-const HELP = 'Ask about the code. Type @ to tag a finding. /finding <question> attaches the finding selected on Review. /scan scans the folder again. /code @ssrf [folder] hunts for one kind of bug; type /code and @ to pick. /swarm sends every hunter that applies. /cve checks your dependencies for known CVEs (via OSV), or /cve CVE-2021-23337 looks one up. /clear starts over. /forget drops the scan memory. /mcp lists, adds and removes MCP servers. /skills does the same for skills, and /skill <name> <request> uses one. /rename <name> names the session. Esc stops a reply or goes back.';
+const HELP = 'Ask about the code. Type @ to tag a finding. /finding <question> attaches the finding selected on Review. /scan scans the folder again. /code @ssrf [folder] hunts for one kind of bug; type /code and @ to pick. /swarm sends every hunter that applies. /cve checks your dependencies for known CVEs (via OSV), or /cve CVE-2021-23337 looks one up. /reach traces which findings are reachable from an entry point. /lessons shows what minutes has learned about this codebase from your decisions. /clear starts over. /forget drops the scan memory. /mcp lists, adds and removes MCP servers. /skills does the same for skills, and /skill <name> <request> uses one. /rename <name> names the session. Esc stops a reply or goes back.';
 
 // What can follow "/". `more` marks one that needs something typed after it.
 const COMMANDS = [
   ['/scan', 'scan the folder again'], ['/code', 'hunt for one kind of bug: @ssrf, @idor …', true], ['/finding', 'ask about the finding selected on Review'], ['/mcp', 'list, add and remove MCP servers'], ['/skills', 'list, add and remove skills'],
-  ['/skill', 'use one of your skills', true], ['/swarm', 'send every hunter that applies, then validate and chain'], ['/cve', 'check dependencies for known CVEs, or look one up: /cve [CVE-id | package]'], ['/clear', 'start a new chat'], ['/forget', 'drop the scan memory'], ['/rename', 'name the session', true], ['/help', 'what you can do here'],
+  ['/skill', 'use one of your skills', true], ['/swarm', 'send every hunter that applies, then validate and chain'], ['/cve', 'check dependencies for known CVEs, or look one up: /cve [CVE-id | package]'], ['/reach', 'trace which findings are reachable from an entry point'], ['/lessons', 'what minutes has learned about this codebase'], ['/clear', 'start a new chat'], ['/forget', 'drop the scan memory'], ['/rename', 'name the session', true], ['/help', 'what you can do here'],
 ];
 const ACTIONS = {
   '/mcp': [['list', 'your servers and their tools'], ['add', '<name> <command or https address>', true], ['remove', '<name>', true]],
@@ -183,6 +183,8 @@ function submit(chat, finding) {
     chat.log.push({ kind: 'user', text });
     return { cve: { query: rest.join(' ').trim() } };
   }
+  if (command === '/lessons') return { lessons: true };
+  if (command === '/reach') { chat.log.push({ kind: 'user', text }); return { reach: true }; }
   if (command === '/mcp' || command === '/skills') return { extension: command.slice(1), rest: rest.join(' ') };
   if (command === '/help') {
     chat.log.push({ kind: 'note', text: HELP });

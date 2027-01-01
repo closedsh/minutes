@@ -184,7 +184,31 @@ In Chat, type `/cve`. `minutes` reads the project's lock files, pins every versi
 
 Lock files read: `package-lock.json`, `npm-shrinkwrap.json`, `yarn.lock`, `pnpm-lock.yaml`, `requirements.txt` (only `==` pins), `Pipfile.lock`, `poetry.lock`, `go.sum`, `Cargo.lock`, `Gemfile.lock`, `composer.lock`. A headless `minutes scan` runs the check too.
 
-This is the one feature that needs the network: it sends package names and versions (no code) to OSV. Offline, it says so and the rest of `minutes` still works. Advisories cover only what is published, so a clean result is not proof the dependencies are safe.
+Each CVE is checked against real-world exploit intelligence, so the list tells you what to fix *now* rather than burying it:
+
+- **⚠ KEV** — the CVE is in [CISA's Known Exploited Vulnerabilities](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) catalog, i.e. being exploited in the wild.
+- **EPSS** — the [FIRST](https://www.first.org/epss/) model's probability it will be exploited in the next 30 days.
+- **PoC** — the advisory links a public proof of concept.
+
+Packages with this intelligence are pulled into an **Act now** list at the top, and the whole report is ranked by it.
+
+This is the one feature that needs the network: it sends package names and versions (no code) to OSV, CISA and FIRST. Offline, it says so and the rest of `minutes` still works. Advisories cover only what is published, so a clean result is not proof the dependencies are safe.
+
+## Reachability
+
+Type `/reach` in Chat. `minutes` builds the call graph (with [Graphify](#graphs)) and, for every finding, traces whether a chain of calls leads from one of the entry points the scan found to the function the finding sits in.
+
+- **reachable** — a call path exists; the finding shows the entry point and the path. Open these first.
+- **no path from a known entry** — likelier to be dead code, internal-only, or a false positive. A second look before you spend time on it.
+- **not in the graph** — the function was not in the call graph (large projects keep the graph to the first files).
+
+This is call-graph reachability, a strong proxy for taint — not a data-flow proof. A path shows the function can be reached, not that attacker data arrives there unchecked. It needs Graphify installed and a scan run first.
+
+## What minutes learns about your codebase
+
+Every finding you accept or reject on SECURE CODE REVIEW teaches `minutes` something: why a flagged line was a false positive here, or a real pattern to watch. Before each scan it turns those decisions into short lessons and feeds them back to the model, so it raises fewer of the same false positives and repeats fewer mistakes on *this* codebase over time.
+
+Type `/lessons` to see what it has learned. The lessons live in your home folder, never the repository, so a project cannot plant one. `/forget` clears the remembered answers but keeps the lessons; only deleting a decision drops its lesson.
 
 ## How the review checks itself
 

@@ -10,6 +10,7 @@ import { chatKey, chatEvent, ending } from './chat-view.js';
 import { CLASSES, classOf } from '../scan/classes.js';
 import { places, report } from '../scan/hunt.js';
 import { auditDependencies, lookup, lookupReport } from '../scan/cve.js';
+import { analyzeReach, reachReport } from '../scan/reach.js';
 import { swarm, summary, ROLES } from '../scan/swarm.js';
 import { taggable } from './code-review.js';
 import { words, mcpCommand, skillsCommand } from '../model/extensions.js';
@@ -272,6 +273,7 @@ export function runTui(data, { mcp, onChange = () => {}, onCodeChange = () => {}
         if (s.phase === 'found') say(s.packages ? `Found ${s.packages} package(s) in ${s.lockfiles.length} lock file(s). Asking OSV…` : 'No lock files found.');
         else if (s.phase === 'query') say(`Asking OSV about ${s.packages} package(s)${s.total > 1 ? ` (batch ${s.n + 1}/${s.total})` : ''}…`);
         else if (s.phase === 'details') say(`Reading advisory details (${s.n + 1}/${s.total})…`);
+        else if (s.phase === 'intel') say(`Checking CISA KEV and EPSS for ${s.total} CVE(s)…`);
       };
       draw();
       try {
@@ -292,6 +294,58 @@ export function runTui(data, { mcp, onChange = () => {}, onCodeChange = () => {}
       view.busy = false;
       running = null;
       if (!restored) draw();
+    };
+    // /reach: build the call graph, then trace every finding back to an entry point. Reachable findings
+    // are the ones to open first; "no path" ones are likelier to be dead code or false positives.
+    const startReach = async () => {
+      const view = state.chat;
+      if (!scanner || scanner.blocked) { log(scanner?.blocked ?? 'This is the demo, so no project is loaded.'); return draw(); }
+      view.busy = true;
+      const controller = (running = new AbortController());
+      timer = setInterval(() => { state.tick++; draw(); }, 100);
+      const began = Date.now();
+      let how = 'Finished';
+      view.log.push({ kind: 'tool', text: 'reach()' });
+      const status = { kind: 'result', text: 'Building the call graph (Graphify)…' };
+      view.log.push(status);
+      draw();
+      try {
+        let knowledge = null;
+        try { knowledge = await scanner.knowledge(scanner.files(), scanner.readLines, { signal: controller.signal }); }
+        catch (err) { if (controller.signal.aborted) throw err; /* no graph: analyzeReach reports how to get one */ }
+        status.text = 'Tracing findings to entry points…';
+        draw();
+        const analysis = analyzeReach(state.data, knowledge);
+        view.log.push({ kind: 'assistant', text: reachReport(analysis, knowledge) });
+      } catch (err) {
+        how = controller.signal.aborted ? 'Stopped' : 'Failed';
+        view.log.push(controller.signal.aborted ? { kind: 'note', text: 'Stopped.' } : { kind: 'error', text: err.message });
+      }
+      view.log.push({ kind: 'done', text: ending(how, Date.now() - began, 0, Boolean(scanning)) });
+      clearInterval(timer);
+      view.busy = false;
+      running = null;
+      if (!restored) draw();
+    };
+    // /lessons: the playbook minutes has built from the findings you accepted or rejected. It is the
+    // memory that makes repeat reviews faster — false positives it need not raise again, real patterns to watch.
+    const showLessons = () => {
+      if (!scanner?.memory) { log('This is the demo, so there is no project memory.'); return draw(); }
+      const book = scanner.memory.playbook(30);
+      const decided = scanner.memory.decisions().length;
+      log(book
+        ? `${book}\n\nThese are written from the ${decided} finding(s) you have accepted or rejected. They are given to the model on every scan and swarm, so it repeats fewer mistakes here. /forget keeps them; only deleting a decision drops its lesson.`
+        : `No lessons yet. As you accept or reject findings on SECURE CODE REVIEW, minutes writes one short lesson from each and feeds them back on the next scan, so it gets faster on this codebase. ${decided} decision(s) recorded so far.`);
+      draw();
+    };
+    // Turn the decisions made since the last scan into lessons, so this scan and its swarm benefit from them.
+    const reflectLessons = async (signal, prefs) => {
+      if (!scanner?.memory?.reflect) return;
+      try {
+        const look = (f) => { try { return scanner.readLines(f).join('\n'); } catch { return ''; } };
+        const made = await scanner.memory.reflect((text, schema) => scanner.ask(text, schema, signal, undefined, prefs), look);
+        if (made) log(`Learned ${made} lesson(s) from your earlier decisions. See /lessons.`, 'tool');
+      } catch { /* lessons are a convenience; never let them stop a scan */ }
     };
     // How many places each kind of bug has here, shown while /code is being typed.
     const countPlaces = () => {
@@ -319,6 +373,8 @@ export function runTui(data, { mcp, onChange = () => {}, onCodeChange = () => {}
       draw();
       await new Promise((r) => setImmediate(r));
       try {
+        // First fold the decisions you have made since the last scan into the playbook this scan will use.
+        await reflectLessons(controller.signal, prefs);
         const files = scanner.files();
         state = { ...state, data: { ...state.data, files }, code: newCodeReview(), graphs: newGraphs(), tickets: newTickets(), redteam: newRedteam() };
         // Progress: a lane of work for each part of the scan, each with its own agents.
@@ -641,6 +697,8 @@ export function runTui(data, { mcp, onChange = () => {}, onCodeChange = () => {}
       countPlaces();
       if (action?.hunt) startHunt(action.hunt);
       else if (action?.cve) startCve(action.cve);
+      else if (action?.reach) startReach();
+      else if (action?.lessons) showLessons();
       else if (action?.scan) startScan(true);
       else if (action === 'stop') running?.abort();
       else if (action === 'leave' && scanning) scanning.abort();
