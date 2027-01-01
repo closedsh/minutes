@@ -5,6 +5,7 @@ import { CLASSES, classOf } from '../src/scan/classes.js';
 import { places, report } from '../src/scan/hunt.js';
 import { readDependencies, queryPackages, lookup, auditReport, lookupReport, severityOf, auditDependencies, priority, actNow } from '../src/scan/cve.js';
 import { analyzeReach, reachReport, containingSymbol } from '../src/scan/reach.js';
+import { labelsFromMemory, score, scoreReport, loadCorpus } from '../src/eval/eval.js';
 import { swarm, summary as swarmSummary } from '../src/scan/swarm.js';
 import { pieces, SMALL, LARGE } from '../src/scan/model-review.js';
 import { neighbours, behind } from '../src/scan/context.js';
@@ -2086,4 +2087,53 @@ test('reach: degrades without a call graph', () => {
   assert.match(reachReport(withFindings, null), /needs the call graph[\s\S]*graphifyy/);
   const noFindings = analyzeReach({ findings: [], codeResults: {} }, null);
   assert.match(reachReport(noFindings, null), /no findings yet/i);
+});
+
+test('eval: scores findings against labels (line and code matching)', () => {
+  const findings = [
+    { file: 'app.py', startLine: 40, endLine: 44, title: 'SQL injection', remediation: { before: 'cur.execute(q)' } },
+    { file: 'util.py', startLine: 9, endLine: 9, title: 'Weak hash', remediation: { before: 'md5(x)' } }, // flags a safe label -> FP
+    { file: 'new.py', startLine: 3, endLine: 3, title: 'Unlabelled thing', remediation: { before: 'eval(x)' } }, // extra
+  ];
+  const labels = [
+    { file: 'app.py', line: 42, verdict: 'vuln' },          // TP (within tolerance of 40-44)
+    { file: 'app.py', line: 100, verdict: 'vuln' },         // FN (nothing near line 100)
+    { file: 'util.py', line: 9, verdict: 'safe' },          // FP (a finding sits here)
+    { file: 'other.py', line: 5, verdict: 'safe' },         // TN (correctly quiet)
+  ];
+  const s = score(findings, labels, { tolerance: 3 });
+  assert.deepEqual([s.tp, s.fn, s.fp, s.tn], [1, 1, 1, 1]);
+  assert.equal(s.precision, 0.5);   // 1 / (1 TP + 1 FP)
+  assert.equal(s.recall, 0.5);      // 1 / (1 TP + 1 FN)
+  assert.equal(s.fpRate, 0.5);      // 1 / (1 FP + 1 TN)
+  assert.equal(s.extra, 1);         // new.py finding matched no label
+  assert.match(scoreReport(s, { title: 'T', verbose: true }), /recall 50%[\s\S]*MISS app\.py[\s\S]*FALSE POSITIVE util\.py/);
+});
+
+test('eval: labels come from memory decisions, matched by cited code', () => {
+  const decisions = [
+    { file: 'a.py', title: 'SQLi', decision: 'accepted', line: 'db.query("SELECT " + x)' },
+    { file: 'b.py', title: 'Not a bug', decision: 'rejected', line: 'subprocess.run(args, shell=False)' },
+    { file: 'c.py', title: 'Undecided', decision: undefined, line: 'foo()' }, // no decision -> not a label
+  ];
+  const labels = labelsFromMemory(decisions);
+  assert.deepEqual(labels.map((l) => [l.file, l.verdict]), [['a.py', 'vuln'], ['b.py', 'safe']]);
+  // A re-scan reproduces the accepted finding (TP) and does not flag the rejected place (TN).
+  const findings = [{ file: 'a.py', startLine: 10, title: 'SQL injection', remediation: { before: 'db.query("SELECT " + x)' } }];
+  const s = score(findings, labels);
+  assert.deepEqual([s.tp, s.fp, s.fn, s.tn], [1, 0, 0, 1]);
+  assert.equal(s.recall, 1);
+});
+
+test('eval: loads a corpus of labelled cases from disk', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'corpus-'));
+  fs.mkdirSync(path.join(dir, 'case-a'));
+  fs.writeFileSync(path.join(dir, 'case-a', 'minutes-eval.json'), JSON.stringify({ name: 'case-a', labels: [{ file: 'x.js', line: 3, class: 'sqli', verdict: 'vuln' }, { file: 'x.js', line: 1, verdict: 'safe' }] }));
+  fs.mkdirSync(path.join(dir, 'empty'));
+  const cases = loadCorpus(dir);
+  assert.equal(cases.length, 1);
+  assert.equal(cases[0].name, 'case-a');
+  assert.deepEqual(cases[0].labels.map((l) => [l.line, l.verdict]), [[3, 'vuln'], [1, 'safe']]);
+  assert.throws(() => loadCorpus(path.join(dir, 'empty')), /no cases found|no such corpus/);
+  fs.rmSync(dir, { recursive: true, force: true });
 });

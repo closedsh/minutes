@@ -5,6 +5,8 @@ import { parseArgs } from 'node:util';
 
 const HELP = `Usage: minutes [folder]        open the app on a folder (default: this one); /scan scans it
        minutes scan [folder]   scan and write the reports, without opening the app
+       minutes eval [folder]   score the last scan against your accepted/rejected decisions
+       minutes eval --corpus <dir>   scan each labelled case in a corpus and score it
        minutes demo            the app on made-up sample data
        minutes mcp             list, add or remove MCP servers for chat
        minutes skills          list, add or remove skills for chat
@@ -22,7 +24,7 @@ async function main() {
     const { mcpCommand, skillsCommand } = await import('../src/model/extensions.js');
     return console.log((word === 'mcp' ? mcpCommand : skillsCommand)(rest));
   }
-  const { values, positionals } = parseArgs({ allowPositionals: true, options: { name: { type: 'string' }, force: { type: 'boolean' }, yes: { type: 'boolean', short: 'y' }, version: { type: 'boolean', short: 'v' }, help: { type: 'boolean', short: 'h' } } });
+  const { values, positionals } = parseArgs({ allowPositionals: true, options: { name: { type: 'string' }, force: { type: 'boolean' }, yes: { type: 'boolean', short: 'y' }, version: { type: 'boolean', short: 'v' }, help: { type: 'boolean', short: 'h' }, corpus: { type: 'string' }, verbose: { type: 'boolean' } } });
   if (values.help) return console.log(HELP);
   const [first = '.', second] = positionals;
   // A folder with one of these names is opened as ./update or ./login.
@@ -38,6 +40,46 @@ async function main() {
     const { buildGraph } = await import('../src/analysis/graph.js');
     const { memoryArtifacts } = await import('../src/ui/artifacts.js');
     return runTui({ ...demo, artifacts: memoryArtifacts(), buildGraph: () => buildGraph(Object.keys(demoCode.graphSources), (f) => demoCode.graphSources[f]), files: Object.keys(contents).sort(), readFile: (file) => contents[file], codeResults: {} });
+  }
+
+  if (first === 'eval') {
+    const { clean } = await import('../src/ui/text.js');
+    const { loadCorpus, labelsFromMemory, score, scoreReport, addScores, emptyScore, allFindings } = await import('../src/eval/eval.js');
+    const verbose = values.verbose ?? true;
+
+    const { openScreenData } = await import('../src/project/screen.js');
+
+    if (values.corpus) {
+      // Run a fresh scan over each labelled case, then score it. Needs a model.
+      const { ask, idOf, agentsOf, investigator } = await import('../src/model/model.js');
+      const { loadSettings } = await import('../src/project/settings.js');
+      const { runPipeline } = await import('../src/scan/pipeline.js');
+      const prefs = loadSettings();
+      const cases = loadCorpus(values.corpus);
+      console.error(clean(`Scoring ${cases.length} case(s) from ${values.corpus}. This runs a scan per case and costs model time.`));
+      let total = emptyScore();
+      for (const c of cases) {
+        const { data: start, repo } = openScreenData(c.root, { needModel: false });
+        let latest = start;
+        try {
+          await runPipeline({ ask: (p, s) => ask(p, s, undefined, undefined, prefs), deep: Boolean(prefs.apiUrl), investigate: investigator({ repo, prefs }), model: idOf(prefs), agents: agentsOf(prefs), files: repo.list(), readLines: repo.readLines, current: () => latest, apply: (next) => { latest = next; }, onStep: () => {}, onEvent: () => {} });
+        } catch (err) { console.error(clean(`  ${c.name}: scan failed (${err.message}); scoring what was produced.`)); }
+        const s = score(allFindings(latest), c.labels, { tolerance: 3 });
+        console.log(scoreReport(s, { title: c.name, verbose }).replaceAll('**', ''));
+        total = addScores(total, s);
+      }
+      if (cases.length > 1) { console.log(''); console.log(scoreReport(total, { title: 'TOTAL' }).replaceAll('**', '')); }
+      return;
+    }
+
+    // Default: score this project's last saved scan against its own memory decisions. No model needed.
+    const { openMemory } = await import('../src/scan/memory.js');
+    const { data, repo } = openScreenData(second ?? '.', { needModel: false });
+    const labels = labelsFromMemory(openMemory(repo.root).decisions());
+    if (!labels.length) { console.log('No labels yet. Accept or reject findings in SECURE CODE REVIEW (they are remembered), then eval scores the scan against them.'); return; }
+    const s = score(allFindings(data), labels, { tolerance: 3 });
+    console.log(scoreReport(s, { title: `Eval against ${labels.length} decision(s)`, verbose }).replaceAll('**', ''));
+    return;
   }
 
   const headless = first === 'scan';

@@ -210,6 +210,30 @@ Every finding you accept or reject on SECURE CODE REVIEW teaches `minutes` somet
 
 Type `/lessons` to see what it has learned. The lessons live in your home folder, never the repository, so a project cannot plant one. `/forget` clears the remembered answers but keeps the lessons; only deleting a decision drops its lesson.
 
+## Measuring the review (eval)
+
+You cannot improve what you cannot measure, and for a security tool the danger of blind tuning is that it learns to hide real findings to look quiet. `minutes eval` scores a scan against known outcomes, so a change to a prompt or a rule can be judged by numbers.
+
+```
+minutes eval [folder]         score the last scan against your accepted/rejected decisions
+minutes eval --corpus <dir>   scan each labelled case in a corpus and score it
+```
+
+Two sources of ground truth:
+
+- **Your decisions.** Every finding you accept is a label that says "a real issue is here"; every finding you reject says "this place is safe." `minutes eval` with no corpus scores the last scan against them — recall (did it find the real ones), false-positive rate (did it re-raise the rejected ones), precision and F1. No model call; it reads what is already saved.
+- **A corpus.** A folder of cases, each a small repo with a `minutes-eval.json` naming the lines that are vulnerable (and, optionally, lines known to be safe):
+
+  ```json
+  { "name": "sqli-basic",
+    "labels": [ { "file": "app.py", "line": 42, "class": "sqli", "verdict": "vuln" },
+                { "file": "app.py", "line": 9, "verdict": "safe" } ] }
+  ```
+
+  `minutes eval --corpus <dir>` scans each case and reports per-case and total scores.
+
+This is the ground truth any future self-tuning must answer to: propose a change, run the eval, keep it only if recall holds and the false-positive rate drops.
+
 ## How the review checks itself
 
 With a proxy model, minutes uses these methods. The local model has too little room for the first two.
