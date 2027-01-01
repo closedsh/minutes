@@ -14,7 +14,36 @@ You need:
 - Node.js 20 or later.
 - [Ollama](https://ollama.com/download), if you use the local model.
 
-Install from npm:
+### 1. Install Node.js
+
+Check whether you already have it: `node --version` should print `v20` or later.
+
+If not, install it. The simplest way across platforms is [nvm](https://github.com/nvm-sh/nvm):
+
+```sh
+curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.1/install.sh | bash
+nvm install 20
+```
+
+Or use your system's package manager:
+
+```sh
+# macOS (Homebrew)
+brew install node
+
+# Debian / Ubuntu
+curl -fsSL https://deb.nodesource.com/setup_20.x | sudo -E bash - && sudo apt-get install -y nodejs
+
+# Fedora
+sudo dnf install nodejs
+
+# Windows
+winget install OpenJS.NodeJS.LTS
+```
+
+Or download an installer from [nodejs.org](https://nodejs.org/en/download).
+
+### 2. Install the harness
 
 ```sh
 npm install -g @closedsh/minutes-harness
@@ -141,6 +170,26 @@ CodeQL runs its own queries. minutes then validates all findings:
 Press `a` to accept a finding. Press `f` to mark a false positive. Press `u` to undo.
 
 Click a finding, or press `Enter` on it, to see it on the whole screen. It has the tabs **CODE**, **DETAILS**, **DATA FLOW**, **FIX** and **VALIDATION**. Press `[` `]` to change the tab, `n` `p` for the next or previous finding, and `Esc` to go back.
+
+## Fix an issue in Claude Code
+
+minutes can hand an issue straight to a running [Claude Code](https://claude.com/claude-code) session to fix.
+
+```sh
+minutes claude      # opens Claude Code in this folder, wired to minutes
+```
+
+`minutes claude` starts Claude Code with the minutes channel already enabled — no flags to pass and nothing to install. It does not send anything on its own.
+
+Then, in the minutes app, select a threat, finding or ticket on **THREAT MODEL**, **SECURE CODE REVIEW** or **TICKETS** and press `c`, or click the **⚡ Fix in Claude** button in the top bar. Just that one issue — its file, line, severity, why and suggested fix — goes to the Claude Code session, which investigates, fixes the code, and sends a short note back. Send as many as you like, one at a time.
+
+To hand over the whole last scan at once instead:
+
+```sh
+minutes notify      # send every finding from the last scan to the open session
+```
+
+This is a local bridge: minutes talks to Claude Code only over `127.0.0.1`, gated by a token and local-only checks so nothing else on the machine can inject into your session. It is built as a Claude Code [channel](https://code.claude.com/docs/en/channels-reference.md); the code is in [`plugins/claude-code-channel`](plugins/claude-code-channel). Claude Code channels are a research preview.
 
 ## Hunt one kind of bug
 

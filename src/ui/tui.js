@@ -1,6 +1,6 @@
 import { usage } from '../model/model.js';
 import readline from 'node:readline';
-import { TICKETS, sizesByName, sizesByTab, initialState, update, render, redraw, click, selectedFinding, editKey, selectedText, PREFS, dividerAt, dragDivider, sizeKey, CHAT, CODE, THREATS, GRAPHS, REDTEAM } from './view.js';
+import { TICKETS, sizesByName, sizesByTab, initialState, update, render, redraw, click, selectedFinding, fixTarget, editKey, selectedText, PREFS, dividerAt, dragDivider, sizeKey, CHAT, CODE, THREATS, GRAPHS, REDTEAM } from './view.js';
 import { redteam } from '../scan/redteam.js';
 import { formKey, threatFor } from './threat-model.js';
 import { mergeReview } from '../scan/merge.js';
@@ -249,6 +249,22 @@ export function runTui(data, { mcp, onChange = () => {}, onCodeChange = () => {}
       state = { ...state, hunting: null };
       view.busy = false;
       running = null;
+      if (!restored) draw();
+    };
+    // "Fix in Claude" button (key c, or click): send the selected threat, finding or ticket to a
+    // running Claude Code session through the minutes channel, so Claude Code fixes that one issue.
+    const fixInClaude = async () => {
+      const target = fixTarget(state);
+      if (!target) return;
+      state = { ...state, flash: 'Sending to Claude Code…' };
+      draw();
+      try {
+        const { sendToClaude } = await import('../project/notify.js');
+        const { text } = await sendToClaude(target);
+        state = { ...state, flash: text };
+      } catch (err) {
+        state = { ...state, flash: `Claude Code: ${err.message}` };
+      }
       if (!restored) draw();
     };
     // /cve: with no argument, audit the dependencies in the project's lock files against OSV; with a
@@ -589,6 +605,7 @@ export function runTui(data, { mcp, onChange = () => {}, onCodeChange = () => {}
         try { said = `Saved ${state.data.artifacts.write('pentest-report', 'md', pentestReport(state.data))} (see ARTIFACTS).`; } catch (err) { said = err.message; }
         state = { ...state, redteam: { ...state.redteam, note: said } };
       }
+      if (action.type === 'fix') fixInClaude();
       if (action.type === 'copy') copyText(action.text, (s) => stdout.write(s));
       if (action.type === 'export') {
         try {

@@ -4,7 +4,7 @@ import { rangesOf, mark, textOf } from './selection.js';
 import { fit, spread, wrap, paint, width } from './text.js';
 import { highlight } from './highlight.js';
 import { newChat, chatLines, suggestions, tag } from './chat-view.js';
-import { newModel, modelKey, modelColumns, findingFor, follow, setSection, setPos, isWide, zoomBy, panBy, toggleWide, setKind } from './threat-model.js';
+import { newModel, modelKey, modelColumns, findingFor, selected, follow, setSection, setPos, isWide, zoomBy, panBy, toggleWide, setKind } from './threat-model.js';
 import { newGraphs, graphKey, graphColumns, selectNode } from './graph-view.js';
 import { newArtifacts, artifactKey, artifactColumns, allFindings } from './artifacts.js';
 import { newCodeReview, codeKey, codeColumns, codeFinding, selectFile, selectFinding, openFile, visualColumn, focusFor, openFinding, findingLines, pageBar } from './code-review.js';
@@ -12,7 +12,7 @@ import { SETTINGS, DEFAULTS, show, checkValue } from '../project/settings.js';
 import { overviewColumns } from './overview.js';
 import { pickerLines } from './model-picker.js';
 import { clean } from './text.js';
-import { newTickets, ticketKey, ticketLines } from './tickets.js';
+import { newTickets, ticketKey, ticketLines, buildTickets } from './tickets.js';
 import { newRedteam, redteamKey, redteamLines, tick } from './redteam.js';
 import { newPref, prefKey, prefBar, prefLines, prefHints, setPrefSection, GENERAL } from './integrations.js';
 
@@ -105,6 +105,8 @@ export function update(state, key) {
   // Esc goes home to Chat; from Chat it goes to the threat model.
   // Esc closes the full-screen diagram before it leaves the tab.
   if (key === 'escape' && !(state.tab === THREATS && isWide(state.tm)) && !(state.tab === CODE && state.code.open)) return go(state, state.tab === CHAT ? THREATS : CHAT);
+  // `c` sends the selected threat, finding or ticket to Claude Code to fix. The app does the send.
+  if (key === 'c' && (state.tab === CODE || state.tab === THREATS || state.tab === TICKETS) && fixTarget(state)) return { ...state, pending: { type: 'fix' } };
   if (state.tab === OVERVIEW || state.tab === HELP) {
     const by = delta || (key === 'pageup' ? -10 : key === 'pagedown' ? 10 : 0);
     return by ? { ...state, scroll: Math.max(0, (state.scroll ?? 0) + by) } : state;
@@ -146,6 +148,7 @@ const para = (text, w, style = '') => wrap(text, w).map((t) => [[t, style]]);
 const KEYS = [['click', 'open a tab, or pick a threat, file or finding'], ['Shift+Tab', 'next tab, from anywhere'], ['1 to 9', 'jump to a tab, outside Chat'],
   ['PENTEST', 'r build, j k pick, space more, t tick a test step, v reproduced or not'], ['', 'f best fixes, x save report, o open code, Esc stop'],
   ['TICKETS', 'e edit, s status, u reopen, f false alarm, o open code'], ['THREATS', 'a real (makes a ticket), f false alarm, u undo'],
+  ['⚡ Fix in Claude', 'the button (or c) sends the chosen threat, finding or ticket to a running Claude Code session (minutes claude) to fix'],
   ['Tab ← →', 'switch column'], ['< > =', 'narrow, widen or reset the column, or drag the line'], ['j k ↑ ↓', 'move or scroll the column'], ['wheel', 'move or scroll the column'],
   ['THREAT MODEL', '[ ] section, Enter follow, o open code, ⌫ back, e edit, n new, PgUp PgDn scroll'], ['', 's fix status, p copy fix, r review threat, x export plan'], ['DFD', '+ - zoom, h l move sideways, z full screen'], ['COMPONENTS', 'v or click: all, stateless, stateful'],
   ['FINDING', 'click or Enter opens it, [ ] tab, n p next or previous, Esc back'],
@@ -156,9 +159,9 @@ const KEYS = [['click', 'open a tab, or pick a threat, file or finding'], ['Shif
 
 const HINTS = [
   [['Enter', 'send'], ['Shift+Tab', 'next tab'], ['/help', 'commands'], ['↑↓', 'scroll'], ['Esc', 'stop or leave'], ['Ctrl+C', 'quit']],
-  [['j/k', 'move'], ['e', 'edit'], ['s', 'status'], ['u', 'reopen'], ['f', 'false alarm'], ['o', 'code'], ['space', 'more'], ['q', 'quit']],
+  [['j/k', 'move'], ['e', 'edit'], ['s', 'status'], ['u', 'reopen'], ['f', 'false alarm'], ['o', 'code'], ['c', 'fix→Claude'], ['q', 'quit']],
   null,
-  [['r', 'review'], ['⇧Tab', 'tabs'], ['Tab', 'column'], ['j/k', 'move'], ['a', 'accept'], ['f', 'false+'], ['q', 'quit']],
+  [['r', 'review'], ['⇧Tab', 'tabs'], ['Tab', 'column'], ['j/k', 'move'], ['a', 'accept'], ['f', 'false+'], ['c', 'fix→Claude'], ['q', 'quit']],
   [['j/k', 'move'], ['d', 'depth'], ['e', 'export file'], ['w', 'export all'], ['r', 'rebuild'], ['⇧Tab', 'tabs'], ['q', 'quit']],
   [['t c s h', 'make'], ['j/k', 'move'], ['Tab', 'preview'], ['⇧Tab', 'tabs'], ['q', 'quit']],
   [['j/k', 'scroll'], ['⇧Tab', 'next tab'], ['Esc', 'chat'], ['q', 'quit']],
@@ -171,6 +174,35 @@ export function selectedFinding(state) {
   if (state.last !== CODE) return findingFor(state.data, state.tm);
   const finding = codeFinding(state.data, state.code);
   return finding && { ...finding, file: state.data.files[state.code.file] };
+}
+
+// The item the "Fix in Claude" button acts on: the selected finding (CODE), threat
+// or finding (THREAT MODEL), or ticket (TICKETS), as one normalized shape. Null when
+// nothing fixable is selected (e.g. a component or an empty list), so the button hides.
+export function fixTarget(state) {
+  const { data } = state;
+  if (state.tab === CODE) {
+    const f = codeFinding(data, state.code);
+    if (!f) return null;
+    return { title: f.title ?? f.message, severity: f.severity, file: f.file ?? data.files?.[state.code.file], line: f.startLine ?? f.line, why: f.why, fix: f.fix };
+  }
+  if (state.tab === THREATS) {
+    const ref = selected(data, state.tm);
+    if (ref?.type === 'threat') {
+      const t = data.threats.find((x) => x.id === ref.id);
+      return t && { title: t.title, severity: t.severity, file: t.files?.[0], line: null, why: t.description, fix: t.mitigation };
+    }
+    const f = findingFor(data, state.tm);
+    return f && { title: f.title, severity: f.severity, file: f.file, line: f.startLine ?? f.line, why: f.why, fix: f.fix };
+  }
+  if (state.tab === TICKETS) {
+    const list = buildTickets(data);
+    const t = list.find((c) => c.key === state.tickets.ticket) ?? list[0];
+    if (!t) return null;
+    const p = t.proof?.[0];
+    return { title: t.title, severity: t.severity, file: p?.file ?? t.threat?.files?.[0], line: p?.startLine ?? p?.line, why: t.description, fix: t.fix };
+  }
+  return null;
 }
 
 function settingsLines(state, w) {
@@ -216,7 +248,7 @@ function threatHints(state) {
   if (state.tm.form) return [['Enter', 'next / save'], ['↑↓', 'field'], ['Ctrl+S', 'save'], ['Esc', 'cancel']];
   const own = [[], [['v', 'stateless/stateful']], [], [], [], [['e', 'edit'], ['n', 'new']], [['e', 'edit'], ['n', 'new']],
     [['s', 'status'], ['p', 'copy'], ['r', state.local ? 'rescan' : 'review'], ['x', 'plan']]][state.tm.section];
-  if (state.tm.section === 2) return [['[ ]', 'section'], ['j/k', 'move'], ['a', 'real'], ['f', 'false alarm'], ['Tab', 'column'], ['o', 'code'], ['r', state.local ? 'rescan' : 'review'], ['⌫', 'back']];
+  if (state.tm.section === 2) return [['[ ]', 'section'], ['j/k', 'move'], ['a', 'real'], ['f', 'false alarm'], ['o', 'code'], ['c', 'fix→Claude'], ['r', state.local ? 'rescan' : 'review'], ['⌫', 'back']];
   return [['[ ]', 'section'], ['j/k', 'move'], ['o', 'code'], ['Tab', 'column'], ['Enter', 'follow'], ['⌫', 'back'], ...own];
 }
 
@@ -365,9 +397,12 @@ export function frame(state, cols, rowCount) {
   const names = code?.titles ?? null;
   const titles = names && [bar, ...shown.flatMap((c, i) => [...fit([[` ${names[c]} `, c === column ? 'bar' : 'tealBold', { column: c }]], widths[i]), after(i)])];
 
+  // A clickable button when a threat, finding or ticket is selected: send it to Claude Code to fix.
+  const fixButton = (state.tab === CODE || state.tab === THREATS || state.tab === TICKETS) && fixTarget(state)
+    ? [['  ', ''], [' ⚡ Fix in Claude ', 'bar', { fix: true }]] : [];
   const out = [
     [['╭' + '─'.repeat(w) + '╮', 'frame']],
-    full(spread([[' ◆ minutes', 'brand'], ['  threat model + code review', 'dim'], [`  ▸ ${state.data.repo}`, 'blue']],
+    full(spread([[' ◆ minutes', 'brand'], ['  threat model + code review', 'dim'], [`  ▸ ${state.data.repo}`, 'blue'], ...fixButton],
       state.scanning ? [[`${state.scanning}  `, 'amber']] : counts.length ? counts : state.data.findings.length + fileFindings.length ? [['all triaged ✓  ', 'greenBold']] : [], w)),
     [['├' + '─'.repeat(w) + '┤', 'frame']],
     full([[' ', ''], ...tabs]),
@@ -380,7 +415,7 @@ export function frame(state, cols, rowCount) {
     out.push([bar, ...shown.flatMap((_, c) => [...fit([[' ', ''], ...(blocks[c][i] ?? [])], widths[c]), after(c)])]);
   }
   out.push(rule('├', '┴', '┤'),
-    full(spread((state.flash ? [['✓', state.flash]] : state.picker ? [['↑↓', 'move'], ['Enter', 'choose'], ['Esc', 'cancel']] : state.edit ? [['Enter', 'save'], ['Esc', 'cancel'], ['Ctrl+U', 'clear']] : state.tab === TICKETS && state.tickets.form ? [['Enter', 'next / save'], ['↑↓', 'field'], ['← →', 'choose'], ['Ctrl+S', 'save'], ['Esc', 'cancel']] : state.tab === THREATS ? threatHints(state) : finding ? [['Esc', 'back'], ['[ ]', 'tab'], ['a', 'accept'], ['f', 'false+'], ['n/p', 'next'], ['j/k', 'scroll'], ['u', 'undo'], ['q', 'quit']] : state.tab === PREFS && state.pref.section !== GENERAL ? prefHints(state.pref) : state.local && state.tab === CODE ? [['r', 'rescan'], ...HINTS[CODE].slice(1)] : HINTS[state.tab])
+    full(spread((state.flash ? [['✓', state.flash]] : state.picker ? [['↑↓', 'move'], ['Enter', 'choose'], ['Esc', 'cancel']] : state.edit ? [['Enter', 'save'], ['Esc', 'cancel'], ['Ctrl+U', 'clear']] : state.tab === TICKETS && state.tickets.form ? [['Enter', 'next / save'], ['↑↓', 'field'], ['← →', 'choose'], ['Ctrl+S', 'save'], ['Esc', 'cancel']] : state.tab === THREATS ? threatHints(state) : finding ? [['Esc', 'back'], ['[ ]', 'tab'], ['a', 'accept'], ['f', 'false+'], ['n/p', 'next'], ['u', 'undo'], ['c', 'fix→Claude'], ['q', 'quit']] : state.tab === PREFS && state.pref.section !== GENERAL ? prefHints(state.pref) : state.local && state.tab === CODE ? [['r', 'rescan'], ...HINTS[CODE].slice(1)] : HINTS[state.tab])
       .reduce((kept, [k, d]) => (kept.room >= width(k) + width(d) + 3 ? { room: kept.room - width(k) - width(d) - 3, spans: [...kept.spans, [` ${k}`, 'tealBold'], [` ${d} `, 'dim']] } : { ...kept, room: 0 }), { room: w - width(state.settings.session) - (state.usage ? 30 : 4), spans: [] }).spans, [...(state.usage ? [[` ctx ${short(state.usage.context)}${state.usage.window ? `/${short(state.usage.window)}` : ''} · ${short(state.usage.tokens)} tokens `, 'dim']] : []), [` ◈ ${state.settings.session} `, 'purple']], w)),
     [['╰' + '─'.repeat(w) + '╯', 'frame']]);
   return out;
@@ -427,6 +462,7 @@ export function click(state, { x, y }, cols, rowCount) {
   if (state.edit) state = { ...state, edit: null };
   if (state.tm.form) return state;
   if ('tab' in target) return go(state, target.tab);
+  if ('fix' in target) return { ...state, pending: { type: 'fix' } };
   if ('suggest' in target) {
     const choice = suggestions(state.chat)[target.suggest];
     if (choice?.mention) tag(state.chat, choice);

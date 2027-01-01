@@ -1,0 +1,13 @@
+{
+  "name": "@closedsh/minutes-channel",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Claude Code channel that pushes minutes security findings into a running session (zero dependencies)",
+  "type": "module",
+  "bin": {
+    "minutes-channel": "minutes-channel.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "name": "minutes-channel",
+  "version": "0.1.0",
+  "description": "Push minutes security findings into a running Claude Code session, and let Claude Code reply with a status note.",
+  "author": { "name": "closed.sh" },
+  "homepage": "https://github.com/closedsh/minutes/tree/main/plugins/claude-code-channel",
+  "mcpServers": {
+    "minutes": {
+      "command": "node",
+      "args": ["${CLAUDE_PLUGIN_ROOT}/minutes-channel.mjs"]
+    }
+  }
+}

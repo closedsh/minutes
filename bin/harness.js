@@ -10,6 +10,8 @@ const HELP = `Usage: minutes [folder]        open the app on a folder (default: 
        minutes demo            the app on made-up sample data
        minutes mcp             list, add or remove MCP servers for chat
        minutes skills          list, add or remove skills for chat
+       minutes claude [folder] open Claude Code wired to minutes (channel + last scan's findings), no extra flags
+       minutes notify [folder] send the last scan's findings to a running Claude Code channel
        minutes login           sign in with your browser and set up the hosted model (--yes replaces a proxy already set)
        minutes update          get the latest version (--force installs it again)
        minutes --version       show the version
@@ -80,6 +82,19 @@ async function main() {
     const s = score(allFindings(data), labels, { tolerance: 3 });
     console.log(scoreReport(s, { title: `Eval against ${labels.length} decision(s)`, verbose }).replaceAll('**', ''));
     return;
+  }
+
+  if (first === 'claude') {
+    const { startClaude } = await import('../src/project/claude.js');
+    process.exitCode = await startClaude({ dir: second ?? '.' });
+    return;
+  }
+
+  if (first === 'notify') {
+    const { notify } = await import('../src/project/notify.js');
+    const { clean } = await import('../src/ui/text.js');
+    const res = await notify({ dir: second ?? '.' });
+    return console.log(clean(res.text));
   }
 
   const headless = first === 'scan';
