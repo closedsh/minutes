@@ -35,7 +35,7 @@ export function matches(picker) {
 }
 
 // A name with the matched letters picked out.
-function marked(name, typed, style, target) {
+export function marked(name, typed, style, target) {
   const hit = new Set(typed ? fuzzy(typed, name)?.at : []);
   return [...name].reduce((spans, ch, i) => {
     const look = hit.has(i) ? 'tealBold' : style;

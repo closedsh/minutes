@@ -1,18 +1,28 @@
 // The Chat tab: what you type, what happened, and how it looks.
-import { fit, wrap, clean, width } from './text.js';
+import { fit, size, wrap, clean, width } from './text.js';
+import { SPIN, counted, button, tail } from './parts.js';
+import { logoLines } from './logo.js';
+import { notAssessed } from './overview.js';
 import { markdown } from './markdown.js';
 import { CLASSES, classOf } from '../scan/classes.js';
 import { ROLES } from '../scan/swarm.js';
 
-// `name` is what its tab says until you ask something, and `unread` marks work that ended out of sight.
+// `name` is what its tab says until you ask something, and `unread` marks work that ended out of sight. `busy` is
+// when the work it does now began.
 export const newChat = () => ({ input: '', log: [], busy: false, scroll: 0, tokens: 0, pasting: false, cutAt: 0, hunting: null, name: '', unread: false });
 
-const HELP = 'Ask about the code. Type @ to tag a finding. /finding <question> attaches the finding selected on Review. /scan scans the folder again. /code @ssrf [folder] hunts for one kind of bug; type /code and @ to pick. /swarm sends every hunter that applies. /cve checks your dependencies for known CVEs (via OSV), or /cve CVE-2021-23337 looks one up. /reach traces which findings are reachable from an entry point. /lessons shows what minutes has learned about this codebase from your decisions. /new (or Ctrl+T) opens another chat, /close closes this one and /reopen brings it back. /clear empties it. /forget drops the scan memory. /mcp lists, adds and removes MCP servers. /skills does the same for skills, and /skill <name> <request> uses one. /rename <name> names the session. Esc stops a reply or goes back.';
-
-// What can follow "/". `more` marks one that needs something typed after it.
+// What can follow "/", with the group /help shows it in. `more` marks one that needs something typed after it.
 const COMMANDS = [
-  ['/scan', 'scan the folder again'], ['/code', 'hunt for one kind of bug: @ssrf, @idor …', true], ['/finding', 'ask about the finding selected on Review'], ['/mcp', 'list, add and remove MCP servers'], ['/skills', 'list, add and remove skills'],
-  ['/skill', 'use one of your skills', true], ['/swarm', 'send every hunter that applies, then validate and chain'], ['/cve', 'check dependencies for known CVEs, or look one up: /cve [CVE-id | package]'], ['/reach', 'trace which findings are reachable from an entry point'], ['/lessons', 'what minutes has learned about this codebase'], ['/new', 'open another chat, and ask it: /new [question]'], ['/clear', 'empty this chat'], ['/close', 'close this chat'], ['/reopen', 'bring back the chat you closed last'], ['/forget', 'drop the scan memory'], ['/rename', 'name the session', true], ['/help', 'what you can do here'],
+  ['/scan', 'scan the folder again', 'FIND'], ['/code', 'hunt for one kind of bug: @ssrf, @idor …', 'FIND', true], ['/finding', 'ask about the finding chosen on SECURE CODE REVIEW', 'ASK'],
+  ['/mcp', 'list, add and remove MCP servers', 'SET UP'], ['/skills', 'list, add and remove skills', 'SET UP'], ['/skill', 'use one of your skills: /skill <name> <request>', 'ASK', true],
+  ['/swarm', 'send every hunter that applies, then validate and chain', 'FIND'], ['/cve', 'check dependencies for known CVEs, or look one up: /cve [CVE-id | package]', 'FIND'],
+  ['/reach', 'trace which findings are reachable from an entry point', 'FIND'], ['/lessons', 'what minutes has learned about this codebase', 'FIND'],
+  ['/new', 'open another chat, and ask it: /new [question]', 'CHATS'], ['/clear', 'empty this chat', 'CHATS'], ['/close', 'close this chat', 'CHATS'], ['/reopen', 'bring back the chat you closed last', 'CHATS'],
+  ['/forget', 'drop the scan memory', 'SET UP'], ['/rename', 'name the session', 'SET UP', true], ['/help', 'what you can do here', 'SET UP'],
+];
+const GROUPS = [
+  ['ASK', [['any words', 'ask about the code; it reads your files to answer'], ['@', 'tag a finding, and ask about it']]], ['FIND', []],
+  ['CHATS', [['Ctrl+T', 'open another chat, from any tab']]], ['SET UP', []], ['KEYS', [['Esc', 'stop a reply, or leave'], ['Ctrl+K', 'search for a tab, an issue, a file or a setting']]],
 ];
 const ACTIONS = {
   '/mcp': [['list', 'your servers and their tools'], ['add', '<name> <command or https address>', true], ['remove', '<name>', true]],
@@ -49,7 +59,7 @@ export function suggestions(chat) {
   if (command === '/skill') return (chat.skills ?? []).filter((s) => s.name.startsWith(typed)).map((s) => ({ text: `/skill ${s.name}`, label: s.name, help: s.description, more: true }));
   if (command) return (ACTIONS[command] ?? []).filter(([name]) => name.startsWith(typed)).map(([name, help, more]) => ({ text: `${command} ${name}`, label: name, help, more }));
   if (/\s/.test(input)) return [];
-  return COMMANDS.filter(([name]) => name.startsWith(input)).map(([name, help, more]) => ({ text: name, label: name, help, more }));
+  return COMMANDS.filter(([name]) => name.startsWith(input)).map(([name, help, , more]) => ({ text: name, label: name, help, more }));
 }
 const picked = (chat, found) => Math.min(chat.pick ?? 0, found.length - 1);
 
@@ -139,10 +149,14 @@ export function chatKey(chat, ch, key, finding) {
   if (key.name === 'paste-start') chat.pasting = true;
   else if (key.name === 'paste-end') chat.pasting = false;
   else if (key.name === 'escape') return chat.busy ? 'stop' : 'leave';
+  // What the first page offers.
+  else if (key.name === 'tab' && !chat.pasting) chat.input ||= chat.offer ?? '';
   else if (key.name === 'up') chat.scroll += 1;
   else if (key.name === 'down') chat.scroll = Math.max(0, chat.scroll - 1);
   else if (key.name === 'pageup') chat.scroll += 10;
   else if (key.name === 'pagedown') chat.scroll = Math.max(0, chat.scroll - 10);
+  else if (key.name === 'home') chat.scroll = Infinity; // as far as there is to go
+  else if (key.name === 'end') chat.scroll = 0;
   else if (key.name === 'return' || key.name === 'enter') {
     // A pasted newline must not send half a message.
     if (chat.pasting) chat.input += ' ';
@@ -158,10 +172,11 @@ export function chatKey(chat, ch, key, finding) {
   return null;
 }
 
+// Answers the question a chat is waiting on, with what you typed or the button you clicked.
 const ANSWERS = { y: 'yes', yes: 'yes', n: 'no', no: 'no', always: 'always' };
-function reply(chat) {
-  const said = ANSWERS[chat.input.trim().toLowerCase()];
-  if (!said) return;
+export function reply(chat, typed = chat.input) {
+  const said = ANSWERS[typed.trim().toLowerCase()];
+  if (!said || !chat.ask) return;
   const { answer: give, draft } = chat.ask;
   chat.ask = null;
   chat.input = draft;
@@ -196,7 +211,7 @@ export function submit(chat, finding) {
   if (command === '/reach') { chat.log.push({ kind: 'user', text }); return { reach: true }; }
   if (command === '/mcp' || command === '/skills') return { extension: command.slice(1), rest: rest.join(' ') };
   if (command === '/help') {
-    chat.log.push({ kind: 'note', text: HELP });
+    chat.log.push((chat.show = { kind: 'help', text: '' }));
     return null;
   }
   if (command === '/rename') {
@@ -219,7 +234,7 @@ export function submit(chat, finding) {
   let send = text;
   if (command === '/finding') {
     if (!finding) {
-      chat.log.push({ kind: 'note', text: 'No finding is selected on the Review tab.' });
+      chat.log.push({ kind: 'note', text: 'No finding is chosen on SECURE CODE REVIEW.' });
       return null;
     }
     const { code, decision, ...facts } = finding;
@@ -243,9 +258,7 @@ export function submit(chat, finding) {
 const answer = (text, w) => markdown(text, w - 2).map((line) => [['  ', ''], ...line]);
 
 function transcript(chat, w) {
-  if (!chat.log.length) {
-    return [[['✻ ', 'brand'], ['Chat with your repository', 'bold']], [], ...wrap(HELP, w).map((t) => [[t, 'dim']])];
-  }
+  if (!chat.log.length) return [[['✻ ', 'brand'], ['Chat with your repository', 'bold']], ...wrap('Ask about the code. Type / for the commands, or @ to tag a finding.', w - 2).map((t) => [['  ', ''], [t, 'dim']])];
   const out = [];
   for (const entry of chat.log) {
     // Each message is laid out once, and again only if its text or the width changes.
@@ -262,12 +275,24 @@ function entryLines({ kind, text }, w) {
   if (kind === 'assistant') return answer(text, w);
   if (kind === 'tool') return [[['● ', 'green'], [text, 'tealBold']]];
   if (kind === 'result') return [[['  ⎿ ', 'dim'], [text, 'dim']]];
+  if (kind === 'help') return helpTable(w);
   if (kind === 'done') return [...wrap(text, w - 2).map((t) => [['✓ ', 'green'], [t, 'dim']]), []];
   return wrap(text, w - 2).map((t) => [[kind === 'error' ? '✗ ' : 'ℹ ', kind === 'error' ? 'critical' : 'blue'], [t, kind === 'error' ? 'critical' : 'dim']]);
 }
 
-import { logoLines } from './logo.js';
-export const SPIN = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏';
+// /help: everything you can type, in groups, and in two columns if there is room. A command can be clicked to type it.
+function helpTable(w) {
+  const label = Math.max(...COMMANDS.map(([name]) => name.length), ...GROUPS.flatMap(([, rows]) => rows.map(([name]) => name.length))) + 2;
+  const two = w >= 100;
+  const column = two ? Math.floor((w - 6) / 2) : w - 2;
+  const groups = GROUPS.map(([title, rows]) => [[], [[title, 'brand']],
+    ...[...rows, ...COMMANDS.filter(([, , group]) => group === title)].flatMap(([name, help, , more]) => {
+      const target = name.startsWith('/') ? { say: more ? `${name} ` : name } : undefined;
+      return wrap(help, Math.max(10, column - label)).map((t, i) => [[(i ? '' : name).padEnd(label), 'tealBold', target], [t, '', target]]);
+    })]);
+  const [left, right] = two ? [groups.slice(0, 2).flat(), groups.slice(2).flat()] : [groups.flat(), []];
+  return [...Array.from({ length: Math.max(left.length, right.length) }, (_, i) => [['  ', ''], ...(right[i]?.length ? [...fit(left[i] ?? [], column + 4), ...right[i]] : left[i] ?? [])]), []];
+}
 
 export const LANES = { design: 'DESIGN', components: 'COMPONENTS', threats: 'THREAT MODEL', review: 'CODE REVIEW', codeql: 'CODEQL', ...ROLES };
 const PER_LANE = 3; // agent lines shown under each lane
@@ -276,7 +301,6 @@ export const took = (ms) => { const s = Math.max(0, Math.round(ms / 1000)); retu
 
 // A lane that is running with no agents listed is working alone, unless it is waiting for another.
 export const agentsIn = (lane) => (lane.state !== 'running' || lane.idle ? 0 : Object.keys(lane.agents).length || 1);
-const counted = (n) => `${n} agent${n === 1 ? '' : 's'}`;
 
 // Where a scan has got to: a row for each lane of work, and under it what its agents are doing. `room` is
 // how many lines there are for it.
@@ -286,61 +310,92 @@ export function progressLines(p, w, tick, room = 40) {
   const lanes = Object.entries(p.titles ?? LANES).filter(([id]) => p.lanes?.[id]);
   const working = lanes.reduce((n, [id]) => n + agentsIn(p.lanes[id]), 0);
   const found = p.found ?? {};
-  const head = [[` ${spin} `, 'amber'], [`${p.label ?? 'SCANNING'} `, 'brand'], [` ${took(Date.now() - p.started)}`, 'bold'], [`  ·  ${counted(working)} working  ·  ${p.prompts} prompts`, 'dim']];
-  const tally = p.tally ?? [['   found so far  ', 'dim'], [`${found.threats ?? 0} threats`, 'tealBold'], [`  ${found.review ?? 0} review findings`, 'high'], [`  ${found.codeql ?? 0} CodeQL alerts`, 'purple']];
+  const head = [[` ${spin} `, 'amber'], [`${p.label ?? 'SCANNING'} `, 'brand'], [` ${took(Date.now() - p.started)}`, 'bold'], [`  ·  ${counted(working, 'agent')} working  ·  ${counted(p.prompts, 'prompt')}`, 'dim']];
+  const tally = p.tally ?? [['   found so far  ', 'dim'], [counted(found.threats ?? 0, 'threat'), 'tealBold'], [`  ${counted(found.review ?? 0, 'review finding')}`, 'high'], [`  ${counted(found.codeql ?? 0, 'CodeQL alert')}`, 'purple']];
   const size = Math.max(8, Math.min(18, Math.floor((w - 50) / 2)));
   // Agent lines are the first to go when the screen is short.
   const each = Math.max(0, Math.min(PER_LANE, Math.floor((room - 3 - lanes.length) / Math.max(1, lanes.length - 1))));
-  const rows = lanes.flatMap(([id, title]) => {
+  const rows = lanes.map(([id, title]) => {
     const l = p.lanes[id];
     const [mark, style] = { waiting: ['◌', 'dim'], running: [spin, 'amber'], done: ['✓', 'green'] }[l.state];
     const filled = l.state === 'done' ? size : l.total ? Math.round((Math.min(l.n, l.total) / l.total) * size) : 0;
     const agents = Object.entries(l.agents);
     const row = [[`   ${mark} `, style], [title.padEnd(14), l.state === 'waiting' ? 'dim' : 'bold'], ['━'.repeat(filled), l.state === 'done' ? 'green' : 'teal'], ['─'.repeat(size - filled), 'dim'],
       [l.total && l.state === 'running' ? ` ${String(`${l.n}/${l.total}`).padEnd(7)}` : ' '.repeat(8), 'bold'],
-      [l.state === 'running' ? counted(agentsIn(l)).padEnd(11) : '', 'tealBold'],
+      [l.state === 'running' ? counted(agentsIn(l), 'agent').padEnd(11) : '', 'tealBold'],
       [l.state === 'done' ? `done in ${took(l.ended - l.started)}` : l.state === 'waiting' ? 'waiting' : agents.length ? l.pass : l.doing, l.state === 'running' ? '' : 'dim']];
     if (l.state !== 'running') return [row];
     const lines = agents.slice(0, each).map(([n, a]) => [[`       #${n} `, 'purple'], [a.file ? `${a.file} ` : '', 'blue'], [a.doing, 'dim'], [` · ${took(Date.now() - a.since)}`, 'dim']]);
     if (each && agents.length > each) lines.push([[`       +${agents.length - each} more`, 'dim']]);
     return [row, ...lines];
   });
-  return [head, ...rows, tally, [['   Esc stops', 'dim']]].slice(0, Math.max(1, room));
+  const all = rows.flat();
+  if (all.length < room) return [head, ...all, tally, [['   Esc stops', 'dim']]].slice(0, room);
+  // Without room for every lane, those at work come first.
+  const atWork = (i) => p.lanes[lanes[i][0]].state === 'running';
+  return [head, ...rows.filter((_, i) => atWork(i)).flat(), ...rows.filter((_, i) => !atWork(i)).flat()].slice(0, Math.max(1, room));
 }
 
+// What you could begin with, which depends on whether there are results to ask about.
+const startersFor = (data) => (notAssessed(data)
+  ? [['/scan', 'find threats and bugs in this project'], ['What does this project do?'], ['Where does input from outside come in?']]
+  : [['What should I fix first, and why?'], ['Explain the worst finding in plain words'], ['What could an attacker reach from outside?']]);
+const starterLine = ([text, about = ''], i) => {
+  const target = { say: text };
+  return [...(i ? [['  ▸  ', 'teal', target]] : [[' Tab ', 'bar', target]]), [`  ${text}`, i ? '' : 'bold', target], [about && `  ${about}`, 'dim', target]];
+};
+
 // `place` says which chat this is when there is no room for the row of chats.
-export function chatLines(chat, w, h, { model, tick = 0, progress, place = '' }) {
+export function chatLines(chat, w, h, { model, tick = 0, progress, place = '', data }) {
   const inner = Math.max(8, w - 2);
   const { hunting } = chat;
   chat.unread = false; // you are looking at it
-  // Show the end of a long input, where the cursor is.
-  let shown = chat.input;
-  while (width(shown) > w - 4) shown = [...shown].slice(1).join('');
   // The lines above and below the input. The screen draws them from edge to edge, joined to its frame.
   const line = [['─'.repeat(w), chat.busy && !chat.ask ? 'dim' : 'brand', { rule: true }]];
+  const upper = [...line];
+  const status = chat.ask ? [[' ? ', 'amber'], ['allow it?  ', 'bold'], ...[['yes', 'yes'], ['no', 'no'], ['always', inner < 50 ? 'always' : 'always, until you quit']].flatMap(([answer, text], i) => [[` ${text} `, i ? 'pill' : 'bar', { answer }], [' ', '']])]
+    : chat.busy ? [[` ${SPIN[tick % SPIN.length]} working… `, 'amber'], [chat.busy > 1 ? `${took(Date.now() - chat.busy)}  ·  ` : '', 'dim'], ['Esc stops  ·  Ctrl+T opens another chat', 'dim']] : [];
+  // How far the work is, in the lines that the input and the last of what was said leave for it.
+  const panel = (p, most, taken) => (p ? progressLines(p, w, tick, Math.max(1, Math.min(h - 6 - taken, Math.max(6, most)))) : []);
+  const scan = panel(progress, h - 8, 0);
   const box = [
-    ...(progress ? progressLines(progress, w, tick, Math.max(6, h - 8)) : []),
-    ...(hunting ? progressLines(hunting, w, tick, Math.max(6, h - (progress ? 20 : 8))) : []),
+    ...scan,
+    ...panel(hunting, h - (progress ? 20 : 8), scan.length),
     ...suggestionLines(chat, inner, h - 5),
-    chat.busy ? [chat.ask ? [' ? answer yes, no or always ', 'amber'] : [` ${SPIN[tick % SPIN.length]} working… `, 'amber'], ['Esc stops  ·  Ctrl+T opens another chat', 'dim']] : [],
-    line,
-    fit([['❯ ', 'brand'], [shown, ''], [' ', 'cursor'], [chat.input ? '' : ' ask about the code, or /help', 'dim']], w),
+    status,
+    upper,
+    fit([['❯ ', 'brand'], [tail(chat.input, w - 4), ''], [' ', 'cursor'], [chat.input ? '' : ' ask about the code, or /help', 'dim']], w),
     line,
     [[model, 'purple'], [place && `  ·  ${place}`, 'tealBold'], ['  ·  reads your files; MCP tools ask before they run', 'dim'], [chat.tokens ? `  ·  ${chat.tokens.toLocaleString('en-US')} tokens` : '', 'dim']],
   ].slice(-h); // on a short screen the input is what has to stay
   const room = Math.max(0, h - box.length);
   const lines = transcript(chat, inner);
+  // A page to read, such as /help, begins at its top if it is longer than the screen.
+  if (chat.show) {
+    const before = chat.log.slice(0, chat.log.indexOf(chat.show)).reduce((n, entry) => n + laid.get(entry).lines.length, 0);
+    chat.scroll = Math.max(0, lines.length - room - before - 1); // without the empty line above it
+    chat.show = null;
+  }
   chat.scroll = Math.min(chat.scroll, Math.max(0, lines.length - room));
+  // Read further up, it says how much has come since.
+  if (chat.scroll && room) upper.push([` ↓ ${counted(chat.scroll, 'newer line')} · End `, 'teal', { press: 'End' }]);
   const end = lines.length - chat.scroll;
   const visible = lines.slice(Math.max(0, end - room), end);
   while (visible.length < room) visible.push([]);
-  // Until the first question or scan, the space above the notes holds the logo.
+  // Until the first question or scan, the space above the notes holds the logo and what you could begin with. On
+  // a short screen only the first of those is left, just above the input.
   const landing = !progress && !hunting && !chat.log.some((entry) => entry.kind !== 'note');
+  const starters = landing && data && !chat.input ? startersFor(data) : [];
+  chat.offer = starters[0]?.[0];
+  const offered = starters.map(starterLine);
+  const long = Math.max(0, ...offered.map(size));
+  const block = offered.length && long <= inner ? offered.map((spans) => [[' '.repeat(Math.floor((inner - long) / 2)), ''], ...spans]) : null;
   const free = room - lines.length;
-  const logo = landing && inner >= 30 ? logoLines(inner, free) : null;
-  if (logo) {
-    const top = Math.floor((free - logo.length) / 2);
-    return [...Array(top).fill([]), ...logo, ...Array(free - logo.length - top).fill([]), ...lines, ...box];
-  }
-  return [...visible, ...box];
+  const logo = (rows) => (landing && inner >= 30 ? logoLines(inner, rows) : null);
+  const both = block && logo(free - block.length - 2);
+  const page = both ? [...both, [], [], ...block] : logo(free) ?? (block && free > block.length ? block : null);
+  if (!page) return [...visible, ...box];
+  if (offered.length && !status.length && page !== block && !both) status.push([' ', ''], ...offered[0]);
+  const top = Math.floor((free - page.length) / 2);
+  return [...Array(top).fill([]), ...page, ...Array(free - page.length - top).fill([]), ...lines, ...box];
 }

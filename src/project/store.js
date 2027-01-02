@@ -37,7 +37,13 @@ export function artifactStore(root, nameFor) {
     return at;
   };
   return {
-    list: () => (fs.existsSync(dir()) ? fs.readdirSync(dir()).sort((a, b) => fs.statSync(path.join(dir(), b)).mtimeMs - fs.statSync(path.join(dir(), a)).mtimeMs) : []),
+    // The newest first. The screen asks for this on every drawing, so each file is looked at once.
+    list: () => {
+      const at = dir();
+      if (!fs.existsSync(at)) return [];
+      return fs.readdirSync(at).map((name) => ({ name, when: fs.statSync(path.join(at, name)).mtimeMs })).sort((a, b) => b.when - a.when).map(({ name }) => name);
+    },
+    path: (name) => path.join('.harness', 'artifacts', name),
     read: (name) => {
       const file = path.join(dir(), path.basename(name));
       refuseSymlink(file);

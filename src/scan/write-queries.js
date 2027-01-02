@@ -6,6 +6,7 @@
 import { languageOf } from '../analysis/codeql.js';
 import { object, oneOf, text, shape } from './model-review.js';
 import { pool } from '../shared/pool.js';
+import { counted } from '../shared/words.js';
 
 const CHECKS = 4; // per language
 const TRIES = 3;
@@ -120,7 +121,7 @@ export async function writeQueries({ ask, data, languages, run, probe, signal, a
           result.ran++;
           if (alerts.length > PER_QUERY) onEvent({ type: 'step', text: `AI query "${name}" matched ${alerts.length} places, so it was left out as too broad.` });
           else result.alerts.push(...alerts);
-          onEvent({ type: 'step', text: `AI query "${name}": ${alerts.length} alert(s).` });
+          onEvent({ type: 'step', text: `AI query "${name}": ${counted(alerts.length, 'alert')}.` });
           break;
         } catch (err) {
           signal?.throwIfAborted();

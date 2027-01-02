@@ -1,5 +1,5 @@
 // The data flow diagram drawn with box characters. No terminal access here.
-import { wrap, width, clean } from './text.js';
+import { wrap, width, clean, cut } from './text.js';
 
 const HEAD = { external: '□', process: '○', store: '≡' };
 // Which line character joins the given sides of a cell: up 1, down 2, left 4, right 8.
@@ -20,9 +20,18 @@ export const flowsOf = (dfd, name) => dfd.flows.filter((f) => f.from === name ||
 export const mark = (kind) => HEAD[kind];
 
 // A name cut to fit a box, as one cell per character.
-function short(name, room) {
-  const chars = [...clean(name)].map((c) => (width(c) === 1 ? c : '?'));
-  return chars.length <= room ? chars.join('') : `${chars.slice(0, Math.max(0, room - 1)).join('')}…`;
+const plain = (name) => [...clean(name)].map((c) => (width(c) === 1 && c.length === 1 ? c : '?')).join('');
+const short = (name, room) => cut(plain(name), room);
+
+// A name that is too long goes on two lines, parted where a word ends, also in "auth_service" and "AuthService".
+function parted(name, room) {
+  const text = plain(name);
+  if (text.length <= room) return [text];
+  const ends = (at) => text[at] === ' ' || /[\s_/.:,-]/.test(text[at - 1]) || /^[a-z\d][A-Z]$/.test(text.slice(at - 1, at + 1));
+  let at = room;
+  while (at > 1 && !ends(at)) at--;
+  if (at < 2) at = room;
+  return [text.slice(0, at).trimEnd(), cut(text.slice(at).trimStart(), room)];
 }
 
 // Zoomed out, a box is one line. Zoomed in, the boxes have a set size, so the diagram may be wider than the
@@ -44,7 +53,7 @@ const crop = (spans, from, w) => {
 
 // The whole diagram: external entities, processes and data stores in three columns, joined by their flows.
 // `target` gives what clicking a box does. Null if it cannot be drawn clearly in this width.
-function drawing(dfd, w, target, { tall: high, step, box: fixed }) {
+function drawing(dfd, w, target, { tall: high, step: apart, box: fixed }) {
   const columns = ['external', 'process', 'store'].map((kind) => elements(dfd).filter((e) => e.kind === kind));
   const column = new Map(columns.flatMap((list, c) => list.map((e) => [e.name, c])));
   const drawn = dfd.flows.filter((f) => column.has(f.from) && column.has(f.to) && f.from !== f.to && Math.abs(column.get(f.from) - column.get(f.to)) <= 1);
@@ -59,6 +68,8 @@ function drawing(dfd, w, target, { tall: high, step, box: fixed }) {
   const gaps = keys.map((list) => Math.max(7, Math.min(12, Math.floor(w * 0.12)), list.length + 4));
   const box = fixed ?? Math.min(high === 1 ? 20 : 24, Math.floor((w - gaps[0] - gaps[1]) / 3));
   if (box < (high === 1 ? 8 : 10)) return null;
+  const names = new Map(columns.flat().map((e) => [e, high === 1 ? [short(e.name, box - 4)] : parted(e.name, box - 4)]));
+  const step = apart + ([...names.values()].some((lines) => lines.length > 1) ? 1 : 0);
   const mid = high === 1 ? 0 : 1; // the line of a box that flows leave from
   const left = [0, box + gaps[0], 2 * box + gaps[0] + gaps[1]];
   const tall = Math.max(...columns.map((c) => c.length));
@@ -105,11 +116,11 @@ function drawing(dfd, w, target, { tall: high, step, box: fixed }) {
     const [tl, tr, bl, br] = CORNERS[e.kind];
     const hit = target(e);
     const style = { external: 'blue', process: 'bold', store: 'purple' }[e.kind];
-    const name = short(e.name, box - 4);
-    if (high === 1) { put(x, y, `[ ${name.padEnd(box - 4)} ]`, style, hit); continue; }
+    const lines = names.get(e).map((text) => text.padEnd(box - 4));
+    if (high === 1) { put(x, y, `[ ${lines[0]} ]`, style, hit); continue; }
     put(x, y, `${tl}${'─'.repeat(box - 2)}${tr}`, style, hit);
-    put(x, y + 1, `│ ${name.padEnd(box - 4)} │`, style, hit);
-    put(x, y + 2, `${bl}${'─'.repeat(box - 2)}${br}`, style, hit);
+    lines.forEach((text, i) => put(x, y + 1 + i, `│ ${text} │`, style, hit));
+    put(x, y + 1 + lines.length, `${bl}${'─'.repeat(box - 2)}${br}`, style, hit);
   }
   ['EXTERNAL', 'PROCESSES', 'STORES'].forEach((name, c) => put(left[c], 0, short(name, box), 'brand'));
   if (dfd.flows.some((f) => f.crosses)) {
@@ -151,7 +162,7 @@ export function aroundElement(dfd, element, w, target) {
   const byName = new Map(elements(dfd).map((e) => [e.name, e]));
   const box = (name, heavy) => {
     const e = byName.get(name);
-    const size = Math.max(10, Math.min(w, width(name) + 4, 40));
+    const size = Math.max(10, Math.min(w, width(name) + 4));
     const [tl, tr, bl, br] = heavy ? '┏┓┗┛' : CORNERS[e?.kind ?? 'process'];
     const [h, v] = heavy ? ['━', '┃'] : ['─', '│'];
     const style = heavy ? 'tealBold' : { external: 'blue', store: 'purple' }[e?.kind] ?? 'bold';

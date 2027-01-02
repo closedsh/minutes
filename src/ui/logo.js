@@ -36,22 +36,21 @@ function pixels() {
 }
 
 // Folds two rows of pixels into one row of text.
-function rows() {
-  const grid = pixels();
-  return Array.from({ length: H / 2 }, (_, r) => {
+function fold(grid) {
+  return Array.from({ length: grid.length / 2 }, (_, r) => {
     const spans = [];
-    for (let x = 0; x < W; x++) {
-      const [top, bottom] = [grid[r * 2][x], grid[r * 2 + 1][x]];
+    grid[r * 2].forEach((top, x) => {
+      const bottom = grid[r * 2 + 1][x];
       const char = top && bottom ? '█' : top ? '▀' : bottom ? '▄' : ' ';
       const style = top ?? bottom ?? '';
       if (spans.at(-1)?.[1] === style) spans.at(-1)[0] += char;
       else spans.push([char, style]);
-    }
+    });
     return spans;
   });
 }
 
-const big = rows();
+const big = fold(pixels());
 // The same clock, hand drawn for shorter screens.
 const small = [
   '▗▄▖  ▄  ▗▄▖',
@@ -62,7 +61,113 @@ const small = [
   '   ▀▀▀▀▀   ',
 ].map((line) => [[line, 'orange']]);
 
-const centred = (spans, w) => [[' '.repeat(Math.max(0, Math.floor((w - spans.reduce((n, [t]) => n + width(t), 0)) / 2))), ''], ...spans];
+// A ticket with the same face, for the TICKETS tab while it is empty. "#" is painted.
+const painted = (rows) => fold(rows.map((row) => [...row].map((c) => (c === '#' ? 'orange' : null))));
+export const TICKET = {
+  big: painted([
+    '  #################   #######  ',
+    ' ################### ######### ',
+    '###############################',
+    '###############################',
+    '#####  ######  ##### ##########',
+    '#####  ######  ##### ##########',
+    '#####  ######  ############# ##',
+    '#####  ######  ##### ######  ##',
+    '#################### # ###  ###',
+    '##### ######## #######  #  ####',
+    '#####          ##### ##   #####',
+    '######        ###### ### ######',
+    '########    ###################',
+    '###############################',
+    ' ################### ######### ',
+    '  #################   #######  ',
+  ]),
+  small: painted([
+    ' ########### ###### ',
+    '####################',
+    '### #### ### ##### #',
+    '### #### ######## ##',
+    '############ # # ###',
+    '### #### ### ## ####',
+    '####    ############',
+    ' ########### ###### ',
+  ]),
+};
+
+// The same face for the other tabs, while they are empty: a shield for the threat model, a chart for the risk
+// of the project, an open lock for the attacks, and a page for the reports.
+export const SHIELD = { big: painted([
+  '        ###        ',
+  '###################',
+  '###################',
+  '###################',
+  '#####  #####  #####',
+  '#####  #####  #####',
+  '#####  #####  #####',
+  '#####  #####  #####',
+  '###################',
+  '##### ####### #####',
+  '#####         #####',
+  ' #####       ##### ',
+  ' #######   ####### ',
+  '  ###############  ',
+  '   #############   ',
+  '     #########     ',
+  '       #####       ',
+  '         #         ',
+]) };
+export const CHART = { big: painted([
+  '              ##########',
+  '              ##########',
+  '              ##  ##  ##',
+  '              ##  ##  ##',
+  '              ##  ##  ##',
+  '       #####  ##########',
+  '       #####  # ###### #',
+  '       #####  ##      ##',
+  '       #####  ####  ####',
+  '#####  #####  ##########',
+  '#####  #####  ##########',
+  '#####  #####  ##########',
+  '                        ',
+  '########################',
+]) };
+export const LOCK = { big: painted([
+  '     #########     ',
+  '   ####     ####   ',
+  '   ###       ###   ',
+  '   ###             ',
+  '   ###             ',
+  '###################',
+  '###################',
+  '#####  #####  #####',
+  '#####  #####  #####',
+  '#####  #####  #####',
+  '###################',
+  '##### ####### #####',
+  '#####         #####',
+  '######       ######',
+  '########   ########',
+  '###################',
+]) };
+export const PAGE = { big: painted([
+  '#############     ',
+  '############# #   ',
+  '############# ##  ',
+  '############# ### ',
+  '#############     ',
+  '##################',
+  '#####  ####  #####',
+  '#####  ####  #####',
+  '#####  ####  #####',
+  '##################',
+  '#### ######## ####',
+  '####          ####',
+  '#######    #######',
+  '##################',
+]) };
+
+export const centred = (spans, w) => [[' '.repeat(Math.max(0, Math.floor((w - spans.reduce((n, [t]) => n + width(t), 0)) / 2))), ''], ...spans];
 
 const TITLE = 3; // a gap, the name and the line under it
 

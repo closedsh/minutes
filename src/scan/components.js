@@ -3,6 +3,7 @@
 import { object, oneOf, text, shape } from './model-review.js';
 import { pool } from '../shared/pool.js';
 import { redact } from '../shared/redact.js';
+import { counted } from '../shared/words.js';
 
 export const CATEGORIES = ['Client', 'API', 'Service', 'Function', 'Scheduled job', 'Database', 'Cache', 'Queue or stream', 'Object storage', 'File system', 'Search index',
   'Identity and access', 'Secrets and keys', 'Network and gateway', 'Observability', 'Build and deploy', 'External service', 'Library', 'Other'];
@@ -107,7 +108,7 @@ export async function listComponents({ ask, files, readLines, isSource, overview
     }
     all = joined;
   }
-  if (left) onEvent({ type: 'step', text: `${left} more file(s) were not read for components.` });
+  if (left) onEvent({ type: 'step', text: `Not read for components: ${counted(left, 'more file')}.` });
   const stateful = all.filter((c) => c.state === 'stateful').length;
   onEvent({ type: 'step', text: `Components: ${all.length} (${all.length - stateful} stateless, ${stateful} stateful).` });
   return all.map((c, i) => ({ id: `C${i + 1}`, ...c }));

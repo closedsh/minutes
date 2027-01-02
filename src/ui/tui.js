@@ -1,6 +1,6 @@
 import { usage, metered } from '../model/model.js';
 import readline from 'node:readline';
-import { TICKETS, sizesByName, sizesByTab, initialState, update, render, redraw, click, selectedFinding, fixTarget, editKey, selectedText, PREFS, dividerAt, dragDivider, sizeKey, CHAT, CODE, THREATS, GRAPHS, REDTEAM } from './view.js';
+import { TICKETS, sizesByName, sizesByTab, initialState, update, render, redraw, click, wheel, selectedFinding, fixTarget, editKey, selectedText, PREFS, dividerAt, dragDivider, sizeKey, closes, rescans, noted, finderKey, openFinder, CHAT, CODE, THREATS, GRAPHS, REDTEAM } from './view.js';
 import { redteam } from '../scan/redteam.js';
 import { formKey, threatFor } from './threat-model.js';
 import { mergeReview } from '../scan/merge.js';
@@ -18,7 +18,9 @@ import { words, mcpCommand, skillsCommand } from '../model/extensions.js';
 import { readServers, describeServer } from '../model/mcp.js';
 import { listSkills } from '../model/skills.js';
 import { prefFormKey, MCP } from './integrations.js';
-import { isWide } from './threat-model.js';
+import { keyOf } from './parts.js';
+import { waiting } from './waiting.js';
+import { notAssessed } from './overview.js';
 import { runPipeline, STEPS } from '../scan/pipeline.js';
 import { LANES } from './chat-view.js';
 import { INSTALL } from '../analysis/knowledge.js';
@@ -32,6 +34,7 @@ import { createMouse, MOUSE_ON, MOUSE_OFF } from './mouse.js';
 import { copyText } from './clipboard.js';
 import { pickerKey, openList } from './model-picker.js';
 import { loadSettings, saveSetting, loadColumns, saveColumns, modelOf, SETTINGS } from '../project/settings.js';
+import { counted } from '../shared/words.js';
 
 export function runTui(data, { mcp, onChange = () => {}, onCodeChange = () => {}, onModelChange = () => {}, reviewer, threatReviewer, newTalk, model, session, modelName, scanner, testModel, listModels, onData = () => {} } = {}) {
   const { stdin, stdout } = process;
@@ -40,11 +43,14 @@ export function runTui(data, { mcp, onChange = () => {}, onCodeChange = () => {}
   const settings = loadSettings();
   if (model) Object.assign(settings, { model, customModel: '' });
   if (session) settings.session = session.slice(0, 30);
-  let state = { ...initialState(data), settings, sizes: sizesByTab(loadColumns()) };
+  let state = { ...initialState(data), settings, sizes: sizesByTab(loadColumns()), usage };
   let dragging = null; // the column line held by the mouse
+  let twice = ''; // the key that has to be pressed once more
+  let ignoring = false; // a paste, where nothing can be typed
   const nameOf = (prefs) => modelName?.(prefs) ?? modelOf(prefs);
   if (newTalk) state.model = nameOf(settings);
   state.local = !!modelName;
+  state.lastScan = () => scanner?.memory?.lastScan();
   const talks = new WeakMap(); // chat on the screen -> its conversation with the model
   const jobs = new Map(); // chat on the screen -> AbortController of what it is doing
   let timer;
@@ -67,7 +73,7 @@ export function runTui(data, { mcp, onChange = () => {}, onCodeChange = () => {}
     due = null;
     if (closed) return;
     drawnAt = Date.now();
-    const lines = render({ ...state, usage }, stdout.columns, stdout.rows, { color: state.settings.color && !process.env.NO_COLOR });
+    const lines = render(state, stdout.columns, stdout.rows, { color: state.settings.color && !process.env.NO_COLOR });
     stdout.write(redraw(lines, stdout.rows, lines.length <= stdout.rows ? shown : null));
     shown = lines;
   };
@@ -93,10 +99,18 @@ export function runTui(data, { mcp, onChange = () => {}, onCodeChange = () => {}
       if (unsaved.has('model')) onModelChange(data);
       unsaved.clear();
     };
-    // Runs from a timer and on the way out, where an error has no one to catch it.
-    const flush = () => {
-      try { write(state.data); } catch (err) { state.chat.log.push({ kind: 'error', text: `Could not save: ${err.message}` }); }
+    // What could not be saved stays in `unsaved`, and the next change tries it again. Returns what went wrong.
+    const store = (data) => {
+      try {
+        write(data);
+        return '';
+      } catch (err) {
+        const text = `Could not save: ${err.message}`;
+        if (!restored) tell(text, 'error');
+        return `✗ ${text}`;
+      }
     };
+    const flush = () => store(state.data);
     const restore = () => {
       if (restored) return;
       restored = true;
@@ -115,6 +129,7 @@ export function runTui(data, { mcp, onChange = () => {}, onCodeChange = () => {}
       stdin.setRawMode(false);
       stdin.pause();
       stdout.write(MOUSE_OFF + '\x1b[?2004l' + '\x1b[?7h\x1b[?25h\x1b[?1049l');
+      if (unsaved.size) process.stderr.write(`minutes could not save your last changes (${[...unsaved].join(', ')}). Check that .harness can be written to.\n`);
     };
     const close = (err) => {
       stdin.off('keypress', onKey);
@@ -154,6 +169,11 @@ export function runTui(data, { mcp, onChange = () => {}, onCodeChange = () => {}
       stopClosed();
     };
     const log = (text, kind = 'note', view = state.chat) => view.log.push({ kind, text });
+    // The same, and at the bottom of the screen for when you are on another tab.
+    const tell = (text, kind, view) => {
+      log(text, kind, view);
+      if (state.tab !== CHAT || (view && view !== state.chat)) state = { ...state, flash: `${kind === 'error' ? '✗ ' : ''}${text}` };
+    };
     // Closing a chat stops what it was doing.
     const stopClosed = () => {
       for (const [view, job] of jobs) if (!state.chats.includes(view)) job.abort();
@@ -166,7 +186,7 @@ export function runTui(data, { mcp, onChange = () => {}, onCodeChange = () => {}
       let how = 'Finished';
       if (!jobs.size) timer = setInterval(() => { state.tick++; draw(); }, 100);
       jobs.set(view, controller);
-      view.busy = true;
+      view.busy = began;
       try {
         await task(controller.signal, used);
       } catch (err) {
@@ -263,7 +283,7 @@ export function runTui(data, { mcp, onChange = () => {}, onCodeChange = () => {}
         const { text } = await sendToClaude(target);
         state = { ...state, flash: text };
       } catch (err) {
-        state = { ...state, flash: `Claude Code: ${err.message}` };
+        state = { ...state, flash: `✗ Claude Code: ${err.message}` };
       }
       if (!restored) draw();
     };
@@ -278,10 +298,10 @@ export function runTui(data, { mcp, onChange = () => {}, onCodeChange = () => {}
       view.log.push(status);
       const say = (text) => { status.text = text; draw(); };
       const onStep = (s) => {
-        if (s.phase === 'found') say(s.packages ? `Found ${s.packages} package(s) in ${s.lockfiles.length} lock file(s). Asking OSV…` : 'No lock files found.');
-        else if (s.phase === 'query') say(`Asking OSV about ${s.packages} package(s)${s.total > 1 ? ` (batch ${s.n + 1}/${s.total})` : ''}…`);
+        if (s.phase === 'found') say(s.packages ? `Found ${counted(s.packages, 'package')} in ${counted(s.lockfiles.length, 'lock file')}. Asking OSV…` : 'No lock files found.');
+        else if (s.phase === 'query') say(`Asking OSV about ${counted(s.packages, 'package')}${s.total > 1 ? ` (batch ${s.n + 1}/${s.total})` : ''}…`);
         else if (s.phase === 'details') say(`Reading advisory details (${s.n + 1}/${s.total})…`);
-        else if (s.phase === 'intel') say(`Checking CISA KEV and EPSS for ${s.total} CVE(s)…`);
+        else if (s.phase === 'intel') say(`Checking CISA KEV and EPSS for ${counted(s.total, 'CVE')}…`);
       };
       return work(view, async (signal) => {
         const opts = { signal, onStep };
@@ -319,8 +339,8 @@ export function runTui(data, { mcp, onChange = () => {}, onCodeChange = () => {}
       const book = scanner.memory.playbook(30);
       const decided = scanner.memory.decisions().length;
       log(book
-        ? `${book}\n\nThese are written from the ${decided} finding(s) you have accepted or rejected. They are given to the model on every scan and swarm, so it repeats fewer mistakes here. /forget keeps them; only deleting a decision drops its lesson.`
-        : `No lessons yet. As you accept or reject findings on SECURE CODE REVIEW, minutes writes one short lesson from each and feeds them back on the next scan, so it gets faster on this codebase. ${decided} decision(s) recorded so far.`);
+        ? `${book}\n\nThese are written from the ${counted(decided, 'finding')} you have accepted or rejected. They are given to the model on every scan and swarm, so it repeats fewer mistakes here. /forget keeps them; only deleting a decision drops its lesson.`
+        : `No lessons yet. As you accept or reject findings on SECURE CODE REVIEW, minutes writes one short lesson from each and feeds them back on the next scan, so it gets faster on this codebase. ${counted(decided, 'decision')} recorded so far.`);
     };
     // Turn the decisions made since the last scan into lessons, so this scan and its swarm benefit from them.
     const reflectLessons = async (signal, prefs, say) => {
@@ -328,7 +348,7 @@ export function runTui(data, { mcp, onChange = () => {}, onCodeChange = () => {}
       try {
         const look = (f) => { try { return scanner.readLines(f).join('\n'); } catch { return ''; } };
         const made = await scanner.memory.reflect((text, schema) => scanner.ask(text, schema, signal, undefined, prefs), look);
-        if (made) say(`Learned ${made} lesson(s) from your earlier decisions. See /lessons.`, 'tool');
+        if (made) say(`Learned ${counted(made, 'lesson')} from your earlier decisions. See /lessons.`, 'tool');
       } catch { /* lessons are a convenience; never let them stop a scan */ }
     };
     // How many places each kind of bug has here, shown while /code is being typed.
@@ -344,13 +364,16 @@ export function runTui(data, { mcp, onChange = () => {}, onCodeChange = () => {}
     let scanning = null; // AbortController of the scan in progress
     // Rules run first, so every tab fills at once. The model's notes then arrive one by one.
     const startScan = (force = false) => metered(async (used) => {
-      if (!scanner) return;
+      if (!scanner) {
+        tell('This is the demo, so no model is connected.');
+        return draw();
+      }
       if (scanning) {
         state = { ...state, flash: `A scan is already running in “${titleOf(state.scanIn)}”.` };
         return draw();
       }
       if (scanner.blocked) {
-        log(scanner.blocked);
+        tell(scanner.blocked, 'error');
         return draw();
       }
       const controller = (scanning = new AbortController());
@@ -359,8 +382,9 @@ export function runTui(data, { mcp, onChange = () => {}, onCodeChange = () => {}
       const view = state.chat; // its lines stay in the chat it was started from
       const say = (text, kind) => log(text, kind, view);
       let how = 'Scan finished';
+      let news = 'Scan stopped. What it had found is kept.';
       view.name ||= 'Scan';
-      state = { ...state, scanning: 'scanning…', scanIn: view };
+      state = { ...state, scanning: 'scanning…', scanIn: view, flash: state.tab === CHAT ? '' : 'The scan has started. CHAT shows how far it is.' };
       draw();
       await new Promise((r) => setImmediate(r));
       try {
@@ -419,25 +443,29 @@ export function runTui(data, { mcp, onChange = () => {}, onCodeChange = () => {}
           say(summary(board).replaceAll('**', ''), 'tool');
         }
         if (stats.files) say('Mark real issues with a in SECURE CODE REVIEW or THREATS. They are listed in TICKETS.');
-        say(stats.files ? `Scan finished. CodeQL alerts: ${stats.alerts}. AI review: ${stats.review.proposed} raised; validation confirmed ${stats.review.confirmed}, left ${stats.review.unproven} unproven, rejected ${stats.review.rejected}. Threats: ${stats.threats}.${stats.left ? ` ${stats.left} file(s) wait for the next scan.` : ''}` : 'No source files to scan.');
+        say(stats.files ? `Scan finished. CodeQL alerts: ${stats.alerts}. AI review: ${stats.review.proposed} raised; validation confirmed ${stats.review.confirmed}, left ${stats.review.unproven} unproven, rejected ${stats.review.rejected}. Threats: ${stats.threats}.${stats.left ? ` ${counted(stats.left, 'file')} wait${stats.left === 1 ? 's' : ''} for the next scan.` : ''}` : 'No source files to scan.');
         if (!stats.analysed.length) say('CodeQL did not run, so the review is the model’s alone. Turn it on in SETTINGS and check it is installed.', 'error');
         if (scanner.memory) {
           const { reused, asked } = scanner.memory.counts;
           const { change } = stats;
-          say(`Memory: ${reused} answer(s) reused, ${asked} asked.${change ? ` Since the last scan: ${change.added} new, ${change.gone} gone, ${change.same} unchanged.` : ''}`);
+          say(`Memory: ${counted(reused, 'answer')} reused, ${asked} asked.${change ? ` Since the last scan: ${change.added} new, ${change.gone} gone, ${change.same} unchanged.` : ''}`);
           Object.assign(scanner.memory.counts, { reused: 0, asked: 0 });
         }
         writeReports(state.data);
         say('CodeQL misses bugs, and a small local model can explain them wrongly. No findings does not mean the code is safe.');
+        const open = waiting(state.data).length;
+        news = stats.files ? `Scan finished. ${open ? `${open} issue${open === 1 ? ' waits' : 's wait'} for your decision.` : 'Nothing waits for your decision.'}` : 'No source files to scan.';
       } catch (err) {
         how = controller.signal.aborted ? 'Scan stopped' : 'Scan failed';
+        if (!controller.signal.aborted) news = `✗ Scan failed: ${err.message}`;
         say(controller.signal.aborted ? 'Model scan stopped. What it had found is kept.' : `${err.message}`, controller.signal.aborted ? 'note' : 'error');
       }
       clearInterval(reviewTimer);
       scanning = null;
       say(ending(how, Date.now() - began, used.tokens), 'done');
       flush(); // what the last second of the scan found
-      state = { ...state, scanning: '', progress: null, scanIn: null };
+      // The chat of the scan has said it all. Anywhere else it is said at the bottom.
+      state = { ...state, scanning: '', progress: null, scanIn: null, ...((state.tab !== CHAT || state.chat !== view) && { flash: news }) };
       view.unread = true;
       if (!restored) draw();
     });
@@ -448,7 +476,7 @@ export function runTui(data, { mcp, onChange = () => {}, onCodeChange = () => {}
       state = { ...state, code: { ...state.code, column: 3 } };
       const note = (text) => { state = { ...state, code: { ...state.code, busy: null, note: text } }; };
       if (!reviewer) {
-        note('This is the demo, so no model is connected.');
+        note('✗ This is the demo, so no model is connected.');
         return draw();
       }
       const controller = (reviewing = new AbortController());
@@ -468,30 +496,31 @@ export function runTui(data, { mcp, onChange = () => {}, onCodeChange = () => {}
         note('');
       } catch (err) {
         const hint = err.status === 401 || /authentication method/i.test(err.message) ? 'Not signed in. Add a key on SETTINGS, or use "ant auth login".' : err.message;
-        note(controller.signal.aborted ? 'Review stopped.' : hint);
+        note(controller.signal.aborted ? 'Review stopped.' : `✗ ${hint}`);
       }
       clearInterval(reviewTimer);
       reviewing = null;
       if (!restored) draw();
     };
-    // Saves whichever files the change touched.
+    // Saves whichever files the change touched. Returns what went wrong, if it was written now.
     const keep = (data) => {
-      if (data === state.data) return;
+      if (data === state.data) return '';
       const changed = (...keys) => keys.some((k) => data[k] !== state.data[k]);
       if (changed('findings', 'codeResults')) unsaved.add('memory'); // decisions are remembered
       if (changed('findings', 'reviewed')) unsaved.add('findings');
       if (changed('codeResults')) unsaved.add('code');
       if (changed('hld', 'dfd', 'boundaries', 'entries', 'exits', 'threats', 'actors', 'assets', 'redteam')) unsaved.add('model');
       // A scan changes the results many times a second, so then they are written once a second.
-      if (!scanning) write(data);
-      else saving ??= setTimeout(flush, 1000);
+      if (!scanning) return store(data);
+      saving ??= setTimeout(flush, 1000);
+      return '';
     };
     const note = (text) => { state = { ...state, tm: { ...state.tm, busy: null, note: text } }; };
     const reviewThreatNow = async () => {
       if (reviewing) return;
       const threat = threatFor(state.data, state.tm);
       if (!threat || !threatReviewer) {
-        note(threat ? 'This is the demo, so no model is connected.' : 'Pick a threat or fix first.');
+        note(threat ? '✗ This is the demo, so no model is connected.' : '✗ Pick a threat or fix first.');
         return draw();
       }
       const controller = (reviewing = new AbortController());
@@ -502,9 +531,9 @@ export function runTui(data, { mcp, onChange = () => {}, onCodeChange = () => {}
         const data = mergeReview(state.data, threat.id, result, state.data.readFile);
         keep(data);
         state = { ...state, data };
-        note(`Reviewed ${threat.id}: ${result.findings.length} finding(s).`);
+        note(`Reviewed ${threat.id}: ${counted(result.findings.length, 'finding')}.`);
       } catch (err) {
-        note(controller.signal.aborted ? 'Review stopped.' : err.status === 401 || /authentication method/i.test(err.message) ? 'Not signed in. Add a key on SETTINGS.' : err.message);
+        note(controller.signal.aborted ? 'Review stopped.' : `✗ ${err.status === 401 || /authentication method/i.test(err.message) ? 'Not signed in. Add a key on SETTINGS.' : err.message}`);
       }
       clearInterval(reviewTimer);
       reviewing = null;
@@ -515,7 +544,7 @@ export function runTui(data, { mcp, onChange = () => {}, onCodeChange = () => {}
       if (attacking) return;
       const show = (more) => { state = { ...state, redteam: { ...state.redteam, ...more } }; };
       if (!scanner || scanner.blocked) {
-        show({ note: scanner?.blocked ?? 'This is the demo, so no model is connected.' });
+        show({ note: `✗ ${scanner?.blocked ?? 'This is the demo, so no model is connected.'}` });
         return draw();
       }
       const controller = (attacking = new AbortController());
@@ -540,7 +569,8 @@ export function runTui(data, { mcp, onChange = () => {}, onCodeChange = () => {}
       }
       clearInterval(attackTimer);
       attacking = null;
-      show({ busy: null, note: `${why ? `${why} ` : ''}${ending(how, Date.now() - began, used.tokens)}` });
+      show({ busy: null, note: `${why ? `✗ ${why} ` : ''}${ending(how, Date.now() - began, used.tokens)}` });
+      if (state.tab !== REDTEAM) state = { ...state, flash: how === 'Finished' && !why ? 'The attack scenarios are ready. See PENTEST.' : `✗ PENTEST: ${why || 'stopped.'}` };
       if (!restored) draw();
     });
     const runTest = async () => {
@@ -570,26 +600,37 @@ export function runTui(data, { mcp, onChange = () => {}, onCodeChange = () => {}
       apply({ ...state, picker: null, settings: { ...state.settings, customModel: name } });
       runTest();
     };
+    // Saves a report, and says so or why not.
+    const saveReport = (kind, build) => {
+      let flash;
+      try { flash = `Saved ${state.data.artifacts.write(kind, 'md', build(state.data))} (see ARTIFACTS).`; } catch (err) { flash = `✗ ${err.message}`; }
+      state = { ...state, flash };
+    };
     const run = (action) => {
       if (action.type === 'integration') integrate(action);
       if (action.type === 'models') loadModels();
       if (action.type === 'pick') choose(action.name);
       if (action.type === 'test') runTest();
       if (action.type === 'redteam') buildAttacks();
-      if (action.type === 'pentest-report') {
-        let said;
-        try { said = `Saved ${state.data.artifacts.write('pentest-report', 'md', pentestReport(state.data))} (see ARTIFACTS).`; } catch (err) { said = err.message; }
-        state = { ...state, redteam: { ...state.redteam, note: said } };
-      }
+      if (action.type === 'pentest-report') saveReport('pentest-report', pentestReport);
       if (action.type === 'fix') fixInClaude();
-      if (action.type === 'copy') copyText(action.text, (s) => stdout.write(s));
-      if (action.type === 'export') {
-        try {
-          note(`Saved ${state.data.artifacts.write('remediation-plan', 'md', remediationPlan(state.data))} (see ARTIFACTS).`);
-        } catch (err) {
-          note(err.message);
-        }
+      if (action.type === 'scan') startScan(true);
+      if (action.type === 'stop') stopScan();
+      if (action.type === 'quit') close();
+      // A key named on the screen was clicked.
+      if (action.type === 'press' && keyOf(action.key)) onKey(...keyOf(action.key));
+      if (action.type === 'command') {
+        // It runs in the open chat, or in a new one if that is busy. What you were typing stays.
+        if (state.chat.busy || state.chat.ask) state = openChat(state);
+        const { chat } = state;
+        const draft = chat.input;
+        chat.input = action.text;
+        const next = submit(chat, selectedFinding(state));
+        chat.input = draft;
+        act(next);
       }
+      if (action.type === 'copy') copyText(action.text, (s) => stdout.write(s));
+      if (action.type === 'export') saveReport('remediation-plan', remediationPlan);
     };
     // The knowledge graph is built at start in a git project, and otherwise when GRAPHS is opened.
     let graphing = null;
@@ -604,7 +645,7 @@ export function runTui(data, { mcp, onChange = () => {}, onCodeChange = () => {}
       try {
         const knowledge = await scanner.knowledge(scanner.files(), scanner.readLines, { signal: graphing.signal });
         const missing = `For a knowledge graph, install Graphify: ${INSTALL}`;
-        if (entry) entry.text = knowledge ? `Knowledge graph ready: ${knowledge.symbols.size} functions and classes, ${knowledge.calls} calls. See GRAPHS.` : missing;
+        if (entry) entry.text = knowledge ? `Knowledge graph ready: ${counted(knowledge.symbols.size, 'function or class', 'functions and classes')}, ${counted(knowledge.calls, 'call')}. See GRAPHS.` : missing;
         set({ knowledge, knowledgeNote: knowledge ? '' : missing });
       } catch (err) {
         if (entry) entry.text = err.message;
@@ -638,7 +679,7 @@ export function runTui(data, { mcp, onChange = () => {}, onCodeChange = () => {}
         if (kind === 'mcp' && mcp?.configured && (!args.length || args[0] === 'list' || args[0] === 'add')) {
           draw();
           const found = await mcp.tools();
-          for (const s of found.servers) say(`${s.name}: ${s.tools.length} tool(s): ${s.tools.slice(0, 20).join(', ')}${s.tools.length > 20 ? ', …' : ''}`);
+          for (const s of found.servers) say(`${s.name}: ${counted(s.tools.length, 'tool')}: ${s.tools.slice(0, 20).join(', ')}${s.tools.length > 20 ? ', …' : ''}`);
           for (const failure of found.failures) say(`MCP ${failure}`, 'error');
         }
       } catch (err) {
@@ -675,7 +716,7 @@ export function runTui(data, { mcp, onChange = () => {}, onCodeChange = () => {}
           const found = await mcp.tools();
           const server = found.servers.find((s) => s.name === name);
           const failed = found.failures.find((f) => f.startsWith(`${name}: `));
-          status(server ? { ok: true, text: `✓ ${server.tools.length} tool(s): ${server.tools.slice(0, 20).join(', ')}${server.tools.length > 20 ? ', …' : ''}` } : { ok: false, text: `✗ ${failed?.slice(name.length + 2) ?? 'no answer'}` });
+          status(server ? { ok: true, text: `✓ ${counted(server.tools.length, 'tool')}: ${server.tools.slice(0, 20).join(', ')}${server.tools.length > 20 ? ', …' : ''}` } : { ok: false, text: `✗ ${failed?.slice(name.length + 2) ?? 'no answer'}` });
         }
       } catch (err) {
         if (state.pref.form) set({ form: { ...state.pref.form, error: err.message } });
@@ -714,18 +755,48 @@ export function runTui(data, { mcp, onChange = () => {}, onCodeChange = () => {}
       else if (action === 'leave' && state.scanIn === state.chat) stopScan();
       else if (action === 'leave') state = update(state, 'escape');
       else if (action?.clear) talks.get(state.chat)?.clear();
-      else if (action?.forget) log(scanner?.memory ? `Forgot ${scanner.memory.forget()} remembered answer(s). Your decisions are kept; /scan asks the model again.` : 'There is no memory to forget here.');
+      else if (action?.forget) log(scanner?.memory ? `Forgot ${counted(scanner.memory.forget(), 'remembered answer')}. Your decisions are kept; /scan asks the model again.` : 'There is no memory to forget here.');
       else if (action?.extension) extension(action.extension, action.rest);
       else if (action?.send) send(action.send);
       else if (action?.rename) state = { ...state, settings: { ...state.settings, session: action.rename } };
     };
     fail = close;
+    const inForm = () => !!((state.tab === PREFS && state.pref.form) || (state.tab === TICKETS && state.tickets.form) || (state.tab === THREATS && state.tm.form));
+    // Whether keys are text here, rather than commands.
+    const typing = () => state.tab === CHAT || inForm() || !!(state.palette || state.typing || state.edit || state.picker);
+    // Shows what a key or a click has led to, and does the part that only the app can.
+    const settle = (next) => {
+      if (next.tab === PREFS && state.tab !== PREFS) next = { ...next, integrations: integrations() };
+      const failed = keep(next.data);
+      const { pending } = next;
+      // That a change could not be saved matters more than what else there is to say about it.
+      apply({ ...next, pending: null, ...(failed && { flash: failed }) });
+      if (pending) run(pending);
+      if (restored) return;
+      draw();
+      showKnowledge();
+    };
+    // Some keys would end work that took minutes, so they have to be pressed twice.
+    const sure = (name, before, text) => {
+      if (before === name) return true;
+      twice = name;
+      state = { ...state, flash: `? ${text}` };
+      draw();
+      return false;
+    };
     const onKey = (ch, key = {}) => {
       try {
         const report = mouse(ch, key);
         if (!report && key.ctrl && key.name === 'c') return close();
         // Draws everything again, should something else have written over the screen.
         if (!report && key.ctrl && key.name === 'l') return redrawAll();
+        // Pasted where nothing can be typed, a text is not a row of commands.
+        if (!report && (ignoring || (key.name === 'paste-start' && !typing()))) {
+          ignoring = key.name !== 'paste-end';
+          return;
+        }
+        const before = twice;
+        if (!report || report.press) twice = '';
         // A new press or key ends the last selection.
         if ((!report || report.press) && (state.selection || state.flash)) {
           state = { ...state, selection: null, flash: '' };
@@ -746,7 +817,7 @@ export function runTui(data, { mcp, onChange = () => {}, onCodeChange = () => {}
         if (report?.select) {
           state = { ...state, selection: report.select };
           if (report.done) {
-            const text = selectedText({ ...state, usage }, report.select, stdout.columns, stdout.rows);
+            const text = selectedText(state, report.select, stdout.columns, stdout.rows);
             if (text) {
               copyText(text, (s) => stdout.write(s));
               state = { ...state, flash: `Copied ${[...text].length} characters to the clipboard` };
@@ -754,6 +825,7 @@ export function runTui(data, { mcp, onChange = () => {}, onCodeChange = () => {}
           }
           return draw();
         }
+        if (state.palette && !report) return settle(finderKey(state, ch, key));
         if (state.picker && state.tab === PREFS && !(key.name === 'tab' && key.shift) && !report?.click) {
           const typed = report ? { name: report.wheel } : key;
           if (report && !report.wheel) return;
@@ -762,74 +834,62 @@ export function runTui(data, { mcp, onChange = () => {}, onCodeChange = () => {}
           else state = { ...state, picker: result.close ? null : result.picker };
           return draw();
         }
-        if (!report && key.name === 'tab' && key.shift) {
-          state = update({ ...state, edit: null }, 'shift-tab');
-          if (state.tab === PREFS) state = { ...state, integrations: integrations() };
-          draw();
-          return showKnowledge();
-        }
+        if (!report && key.name === 'tab' && key.shift) return settle(update({ ...state, edit: null }, 'shift-tab'));
         if (state.edit && !report) {
           apply(editKey(state, ch, key));
           return state.edit?.pasting ? undefined : draw();
         }
-        if (state.edit && report.wheel) return;
-        if (state.tab === PREFS && state.pref.form && !(report?.click)) {
-          if (report) return;
+        if (report && !report.click && !report.wheel) return;
+        if (report?.wheel && (state.edit || inForm()) && !state.palette) return;
+        if (state.tab === PREFS && state.pref.form && !report) {
           const { pref, action } = prefFormKey(state.pref, ch, key);
           state = { ...state, pref };
           if (action) integrate(action);
           return pref.form?.pasting ? undefined : draw();
         }
-        if (state.tab === TICKETS && state.tickets.form && !report?.click) {
-          if (report) return;
+        if (state.tab === TICKETS && state.tickets.form && !report) {
           const { data, view } = ticketFormKey(state.data, state.tickets, ch, key);
-          keep(data);
-          state = { ...state, data, tickets: view };
+          const failed = keep(data);
+          state = { ...noted(state, { ...state, data, tickets: view }, 'tickets'), ...(failed && { flash: failed }) };
           return view.form?.pasting ? undefined : draw();
         }
-        if (state.tab === THREATS && state.tm.form) {
-          if (report) return;
+        if (state.tab === THREATS && state.tm.form && !report) {
           const { data, model } = formKey(state.data, state.tm, ch, key);
-          keep(data);
-          state = { ...state, data, tm: model };
+          const failed = keep(data);
+          state = { ...noted(state, { ...state, data, tm: model }, 'tm'), ...(failed && { flash: failed }) };
           return model.form?.pasting ? undefined : draw();
         }
-        if (!report && key.ctrl && key.name === 't' && !state.chat.pasting) {
-          state = update(state, 'new-chat');
+        const pasting = state.tab === CHAT && state.chat.pasting;
+        if (!report && !pasting && ((key.ctrl && key.name === 'k') || (ch === ':' && !typing()))) {
+          state = openFinder(state);
           return draw();
         }
+        if (!report && !pasting && key.ctrl && key.name === 't') return settle(update(state, 'new-chat'));
+        if (state.typing && !report) return settle(finderKey(state, ch, key));
         if (state.tab === CHAT && !report) return onChatKey(ch, key);
-        if (state.tab === CHAT && report.wheel) {
+        if (report?.wheel && state.tab === CHAT && !state.palette) {
           for (let i = 0; i < 3; i++) chatKey(state.chat, '', { name: report.wheel });
           return draw();
         }
-        if (!report && ch === 'q') return close();
-        if (!report && ['<', '>', '='].includes(ch)) {
+        if (report) return settle(report.wheel ? wheel(state, report, stdout.columns, stdout.rows) : click(state, report.click, stdout.columns, stdout.rows));
+        // Only letters alone are commands: Ctrl+F, say, must not mark a finding as a false alarm.
+        if ((key.ctrl || key.meta) && key.name?.length === 1) return;
+        if (ch === 'q') return !(scanning || jobs.size || attacking || reviewing) || sure('q', before, 'minutes is still working. Press q again to stop it and quit.') ? close() : undefined;
+        if (['<', '>', '='].includes(ch)) {
           state = sizeKey(state, ch, stdout.columns);
           saveColumns(sizesByName(state.sizes));
           return draw();
         }
-        if (scanner && !report && key.name === 'r' && (state.tab === CODE || state.tab === THREATS)) return startScan(true);
-        const closing = !report && key.name === 'escape' && ((state.tab === THREATS && isWide(state.tm)) || (state.tab === CODE && state.code.open)); // only what is open
-        if (!report && key.name === 'escape' && attacking && state.tab === REDTEAM) return attacking.abort();
-        if (!report && key.name === 'escape' && scanning && state.tab !== CHAT && !closing) return scanning.abort();
-        if (state.tab === CODE && !report && key.name === 'r') return startReview();
-        if (state.tab === THREATS && !report && key.name === 'r') return reviewThreatNow();
-        if ((state.tab === CODE || state.tab === THREATS) && !report && key.name === 'escape' && reviewing && !closing) return reviewing.abort();
-        let next = state;
-        if (!report) next = update(state, /^[0-9?[\]+-]$/.test(ch) ? ch : key.name);
-        else if (report.wheel) next = update(state, report.wheel);
-        else if (report.click) next = click(state, report.click, stdout.columns, stdout.rows);
-        else return;
+        if (key.name === 'escape' && !closes(state)) { // what is open is closed first
+          if (attacking && state.tab === REDTEAM) return attacking.abort();
+          if (reviewing && (state.tab === CODE || state.tab === THREATS)) return reviewing.abort();
+          if (scanning) return sure('escape', before, 'Press Esc again to stop the scan.') ? scanning.abort() : undefined;
+        }
+        if (key.name === 'r' && rescans(state)) return scanner ? startScan(true) : state.tab === CODE ? startReview() : reviewThreatNow();
+        let next = update(state, /^[0-9?/[\]+-]$/.test(ch) ? ch : key.name);
         // Rebuilding the imports rebuilds the knowledge graph too.
-        if (next.tab === PREFS && state.tab !== PREFS) next = { ...next, integrations: integrations() };
-        if (state.tab === GRAPHS && !report && ch === 'r') next = { ...next, data: { ...next.data, knowledge: null, knowledgeNote: '' } };
-        keep(next.data);
-        const { pending } = next;
-        apply({ ...next, pending: null });
-        if (pending) run(pending);
-        draw();
-        showKnowledge();
+        if (state.tab === GRAPHS && ch === 'r') next = { ...next, data: { ...next.data, knowledge: null, knowledgeNote: '' } };
+        settle(next);
       } catch (err) {
         close(err);
       }
@@ -843,7 +903,7 @@ export function runTui(data, { mcp, onChange = () => {}, onCodeChange = () => {}
     stdin.on('keypress', onKey);
     stdout.on('resize', redrawAll);
     stdin.resume();
-    if (scanner) log(scanner.blocked || `Type /scan to scan this folder.${state.data.findings.length ? ' The results shown are from your last scan.' : ''}`);
+    if (scanner) log(scanner.blocked || (notAssessed(state.data) ? 'Type /scan to scan this folder.' : 'The results are from your last scan. /scan looks again.'));
     draw();
     if (scanner?.git && !scanner.blocked) {
       showKnowledge(true);

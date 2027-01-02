@@ -3,6 +3,7 @@ import json
 import pathlib
 import re
 import subprocess
+import unicodedata
 
 from PIL import Image, ImageDraw, ImageFont
 
@@ -65,10 +66,13 @@ def draw(lines, cols, path):
     pen = ImageDraw.Draw(image)
     for row, line in enumerate(lines):
         y = PAD + row * LH
-        for col, (ch, fg, bg, heavy) in enumerate(cells(line)):
+        col = 0
+        for ch, fg, bg, heavy in cells(line):
             x = PAD + col * CW
+            wide = 2 if unicodedata.east_asian_width(ch) in 'WF' else 1  # a terminal gives ⚡ two cells
+            col += wide
             if bg != BG:
-                pen.rectangle([x, y, x + CW - 1, y + LH - 1], fill=bg)
+                pen.rectangle([x, y, x + wide * CW - 1, y + LH - 1], fill=bg)
             if ch in BLOCKS:
                 l, t, r, b = BLOCKS[ch]
                 pen.rectangle([x + round(l * CW), y + round(t * LH), x + round(r * CW) - 1, y + round(b * LH) - 1], fill=fg)
@@ -76,7 +80,7 @@ def draw(lines, cols, path):
                 font = bold if heavy else mono
                 if missing(font, ch):
                     font = spare
-                    pen.text((x + (CW - min(font.getlength(ch), CW)) / 2, y), ch, font=font, fill=fg)
+                    pen.text((x + (wide * CW - min(font.getlength(ch), wide * CW)) / 2, y), ch, font=font, fill=fg)
                 else:
                     pen.text((x, y), ch, font=font, fill=fg)
     image.save(path, optimize=True)

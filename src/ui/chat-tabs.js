@@ -1,7 +1,8 @@
 // The row of chats on the Chat tab. It works like the tabs of a browser: each chat is a conversation of
 // its own, × closes one and + opens another.
 import { fit, inView, width } from './text.js';
-import { newChat, SPIN } from './chat-view.js';
+import { SPIN } from './parts.js';
+import { newChat } from './chat-view.js';
 
 const WIDE = 26; // the cells of a tab when there is room
 const SLIM = 13; // and the fewest it shrinks to

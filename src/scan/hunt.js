@@ -5,6 +5,7 @@ import { redact } from '../shared/redact.js';
 import { hashOf } from '../shared/hash.js';
 import { object, oneOf, text, shape, REVIEWABLE } from './model-review.js';
 import { behind } from './context.js';
+import { counted } from '../shared/words.js';
 
 export const MAX_PLACES = 60; // of one class in one run
 const PER_QUESTION = 15;
@@ -90,11 +91,11 @@ export function report(kind, stats, path = '') {
   const vulnerable = stats.vulnerable ?? [];
   const list = (title, items, say) => (items.length ? [`\n${title}`, ...items.slice(0, 10).map(say), ...(items.length > 10 ? [`- and ${items.length - 10} more`] : [])] : []);
   return [
-    `**${kind.name}** (${kind.cwe}): checked ${stats.places} place(s) in ${stats.files} file(s)${where}: ${vulnerable.length} vulnerable, ${stats.known.length} already listed, ${stats.safe} safe, ${stats.unsure.length} unsure.`,
+    `**${kind.name}** (${kind.cwe}): checked ${counted(stats.places, 'place')} in ${counted(stats.files, 'file')}${where}: ${vulnerable.length} vulnerable, ${stats.known.length} already listed, ${stats.safe} safe, ${stats.unsure.length} unsure.`,
     ...list('Vulnerable, now on Secure Code Review:', vulnerable, (f) => `- ${f.title}: \`${f.file}:${f.line}\` (${f.verdict})`),
     ...list('Already listed:', stats.known, (f) => `- ${f.title}: \`${f.file}:${f.line}\``),
     ...list('Check these yourself:', stats.unsure, (f) => `- \`${f.file}:${f.line}\`: ${String(f.why).replace(/\s+/g, ' ').slice(0, 160)}`),
-    ...(stats.skipped ? [`\n${stats.skipped} more place(s) were not checked (limit ${MAX_PLACES}). Name a folder to narrow it.`] : []),
+    ...(stats.skipped ? [`\nNot checked: ${counted(stats.skipped, 'more place')} (limit ${MAX_PLACES}). Name a folder to narrow it.`] : []),
     '\nThe places come from a pattern search, so code written another way can be missed.',
   ].join('\n');
 }

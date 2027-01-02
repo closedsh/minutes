@@ -29,7 +29,13 @@ import { markdown } from '../src/ui/markdown.js';
 import { listModels, listAddress } from '../src/model/model.js';
 import { pickerKey, openList, matches, fuzzy } from '../src/ui/model-picker.js';
 import { writeQueries, withHeader } from '../src/scan/write-queries.js';
-import { statementLines, topFor } from '../src/ui/threat-model.js';
+import { statementLines } from '../src/ui/threat-model.js';
+import { topFor, numbered, keyOf, buttons, passes } from '../src/ui/parts.js';
+import { tabRow } from '../src/ui/tabs.js';
+import { nextSteps } from '../src/ui/overview.js';
+import { finderKey, openFinder, wheel, rescans, closes, noted } from '../src/ui/view.js';
+import { submit } from '../src/ui/chat-view.js';
+import { describeArtifact } from '../src/ui/artifacts.js';
 import { update as selfUpdate, newer, program, SOURCE, VERSION_URL } from '../src/project/update.js';
 import { mergePoints, verifyPoints, handlerEnd } from '../src/scan/points.js';
 import { limited } from '../src/shared/pool.js';
@@ -39,8 +45,8 @@ import { listComponents } from '../src/scan/components.js';
 import { judge } from '../src/scan/alerts.js';
 import { createModelChat, withoutMarkers, written, generate, metered } from '../src/model/model.js';
 import { runTool } from '../src/model/tools.js';
-import { inView, paint, width } from '../src/ui/text.js';
-import { sizesByName, sizesByTab, dividerAt, dragDivider, sizeKey, columnsOf, redraw, render, update, TABS, initialState, click, frame, selectedText, CHAT } from '../src/ui/view.js';
+import { inView, paint, width, size, crop } from '../src/ui/text.js';
+import { sizesByName, sizesByTab, dividerAt, dragDivider, sizeKey, columnsOf, redraw, render, update, TABS, initialState, click, frame, selectedText, fixTarget, CHAT, TICKETS, CODE, THREATS } from '../src/ui/view.js';
 import { createMouse } from '../src/ui/mouse.js';
 import { redact } from '../src/shared/redact.js';
 import { addThreat } from '../src/model/add-threat.js';
@@ -55,7 +61,7 @@ import { SETTINGS, DEFAULTS } from '../src/project/settings.js';
 import { ask as askModel, testConnection, agentsOf } from '../src/model/model.js';
 import { pool } from '../src/shared/pool.js';
 import { runPipeline } from '../src/scan/pipeline.js';
-import { demo, demoFiles } from '../src/ui/demo.js';
+import { demo, demoFiles, demoPlan } from '../src/ui/demo.js';
 import { loadSettings, saveSetting } from '../src/project/settings.js';
 import { fallbackParams, createClient } from '../src/model/ai.js';
 import { checkValue, configDir } from '../src/project/settings.js';
@@ -74,7 +80,9 @@ import { fileContext, projectContext, loadBrief, relatedCode } from '../src/scan
 import { buildCodeql, codeqlSummary, readSarif, allCwe } from '../src/analysis/codeql.js';
 import { applyAlerts, triage, reachedThrough } from '../src/scan/alerts.js';
 import { buildKnowledge, readGraph, callsOf, findGraphify } from '../src/analysis/knowledge.js';
-import { memoryArtifacts, artifactName, sarif, codeReport } from '../src/ui/artifacts.js';
+import { memoryArtifacts, artifactName, sarif, codeReport, threatReport } from '../src/ui/artifacts.js';
+import { wholeDiagram, aroundElement, elements } from '../src/ui/dfd-view.js';
+import { counted } from '../src/shared/words.js';
 import { artifactStore } from '../src/project/store.js';
 import { items, links, follow, formKey, newModel } from '../src/ui/threat-model.js';
 import { mergeReview } from '../src/scan/merge.js';
@@ -88,6 +96,8 @@ import { openScreenData } from '../src/project/screen.js';
 
 process.env.XDG_CONFIG_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'harness-config-')); // never touch real settings
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'harness-'));
+// How wide a line is on the screen. Some characters, such as ⚡, take two cells.
+const cells = (line) => width(line);
 
 // The threat model opens on its diagram; the threats are the next section.
 const threatsTab = (data) => update(update(update(initialState(data), '3'), ']'), ']');
@@ -125,7 +135,7 @@ test('every screen line has the terminal width', () => {
       for (const color of [false, true]) {
         const lines = render(update(initialState(graphData()), tab), width, 30, { color });
         assert.equal(lines.length, 30);
-        for (const line of lines) assert.equal([...line.replace(/\x1b\[[0-9;]*m/g, '')].length, width, `${width}/${tab}: ${line}`);
+        for (const line of lines) assert.equal(cells(line.replace(/\x1b\[[0-9;]*m/g, '')), width, `${width}/${tab}: ${line}`);
       }
     }
   }
@@ -355,7 +365,7 @@ test('SECURE CODE REVIEW: findings first, then files and code, then details', ()
   assert.match(screen(), /▶ +3 │/);
   state.data = { ...state.data, readFile: () => ['changed'] };
   assert.match(screen(), /file changed since this review/);
-  for (const width of [40, 80, 140]) for (let column = 0; column < 4; column++) for (const line of render({ ...state, code: { ...state.code, column } }, width, 20)) assert.equal([...line].length, width);
+  for (const width of [40, 80, 140]) for (let column = 0; column < 4; column++) for (const line of render({ ...state, code: { ...state.code, column } }, width, 20)) assert.equal(cells(line), width);
 });
 
 test('reviewFile can be stopped', async () => {
@@ -395,7 +405,7 @@ test('GRAPHS draws and exports, ARTIFACTS previews', () => {
   assert.match(screen(), /graph-file-[\s\S]*flowchart LR/);
   state = update(state, 't');
   assert.match(screen(), /Threat model: [^\n]*\n[^\n]*━/); // formatted, without the # marks
-  for (const tab of ['5', '6']) for (const width of [40, 80, 140]) for (const line of render(update(state, tab), width, 24)) assert.equal([...line].length, width);
+  for (const tab of ['5', '6']) for (const width of [40, 80, 140]) for (const line of render(update(state, tab), width, 24)) assert.equal(cells(line), width);
 });
 
 test('reports leave out false positives, and artifacts never overwrite or follow links', () => {
@@ -423,7 +433,7 @@ test('seven sections are linked, and links lead there and back', () => {
   assert.equal(update(state, 'backspace').tm.section, 2);
   for (const key of ['[', ']']) assert.ok(update(state, key).tm.section !== 3);
   for (let section = 0; section < 8; section++) {
-    for (const width of [40, 80, 130]) for (const line of render({ ...state, tm: { ...newModel(), section } }, width, 30)) assert.equal([...line].length, width, `${section}/${width}`);
+    for (const width of [40, 80, 130]) for (const line of render({ ...state, tm: { ...newModel(), section } }, width, 30)) assert.equal(cells(line), width, `${section}/${width}`);
   }
 });
 
@@ -513,7 +523,7 @@ test('scan progress shows a row for each lane of work and what its agents do', (
   for (const [w, h] of [[100, 34], [60, 16], [40, 14]]) {
     const lines = render({ ...initialState(demo), progress }, w, h);
     assert.equal(lines.length, render(initialState(demo), w, h).length);
-    for (const line of lines) assert.equal([...line].length, w);
+    for (const line of lines) assert.equal(cells(line), w);
   }
 });
 
@@ -607,7 +617,7 @@ test('the opening screen shows the clock until you start, and drops it when ther
   state.chat.log.push({ kind: 'note', text: 'Type /scan to scan this folder.' });
   for (const [w, h] of [[40, 14], [80, 24], [140, 40]]) {
     const out = render(state, w, h);
-    for (const line of out) assert.equal([...line].length, w);
+    for (const line of out) assert.equal(cells(line), w);
     assert.equal(out.join('\n').includes('minutes_'), h >= 24);
   }
   assert.match(render(state, 100, 30).join('\n'), /▄[\s\S]*minutes_[\s\S]*Type \/scan/);
@@ -630,7 +640,7 @@ test('the knowledge graph keeps known files only, shows calls and reaches the mo
 
   const data = { ...graphData(), knowledge: readGraph({ nodes: [fn('a', 'src/a.ts', 'handler()'), fn('b', 'src/b.ts', 'query()')], links: [{ source: 'f', target: 'a', relation: 'contains' }, { source: 'g', target: 'b', relation: 'contains' }, { source: 'a', target: 'b', relation: 'calls' }] }, ['src/a.ts', 'src/b.ts']) };
   const out = render(update(initialState(data), '5'), 130, 30).join('\n');
-  assert.match(out, /KNOWLEDGE[\s\S]*MOST CALLED/);
+  assert.match(out, /GRAPH {2}calls[\s\S]*MOST CALLED/);
   assert.equal(await buildKnowledge(['a.js'], () => [], { bin: null }), null);
 });
 
@@ -880,7 +890,7 @@ test('column lines can be dragged and keys resize the chosen column', () => {
   assert.deepEqual(columnsOf(sizeKey(wide, '=', 140), 140), [a, b, c]);
   for (const number of ['3', '4', '7']) {
     const shown = dragDivider(update(initialState(demo), number), 0, 60, 140);
-    for (const line of render(shown, 140, 40)) assert.equal([...line].length, 140);
+    for (const line of render(shown, 140, 40)) assert.equal(cells(line), 140);
   }
 });
 
@@ -931,7 +941,7 @@ test('the DFD section draws the diagram, and its boxes can be clicked', () => {
   const after = frame(chosen, 160, 48).map((line) => line.map(([t]) => t).join('\n')).join('\n');
   assert.match(after, /COMES IN/);
   assert.match(after, /F1 invoice_id/);
-  for (const width of [40, 90, 120, 200]) for (const line of render(dfd, width, 30)) assert.equal([...line].length, width);
+  for (const width of [40, 90, 120, 200]) for (const line of render(dfd, width, 30)) assert.equal(cells(line), width);
   assert.equal(items({ ...demo, dfd: undefined }, 0).length, 0);
 });
 
@@ -1285,7 +1295,7 @@ test('the data flow diagram zooms, moves sideways and takes the full screen', ()
   assert.equal(click(start, { x: lines[y].indexOf(' + ', lines[y].indexOf('zoom:')) + 2, y: y + 1 }, 120, 40).tm.zoom, 1);
   for (const state of [small, large, moved, full]) {
     for (const [w, h] of [[120, 40], [80, 24], [40, 14]]) {
-      for (const line of render(state, w, h)) assert.equal([...line].length, w);
+      for (const line of render(state, w, h)) assert.equal(cells(line), w);
     }
   }
 });
@@ -1319,7 +1329,7 @@ test('the COMPONENTS section has sub-tabs for stateless and stateful', () => {
   const lines = render(state, 140, 40);
   const y = lines.findIndex((l) => l.includes('Stateful 2'));
   assert.equal(click(state, { x: lines[y].indexOf('Stateful 2') + 1, y: y + 1 }, 140, 40).tm.kind, 2);
-  for (const s of [state, stateful]) for (const [w, h] of [[140, 40], [80, 24], [40, 14]]) for (const line of render(s, w, h)) assert.equal([...line].length, w);
+  for (const s of [state, stateful]) for (const [w, h] of [[140, 40], [80, 24], [40, 14]]) for (const line of render(s, w, h)) assert.equal(cells(line), w);
 });
 
 test('chat adds a threat and its finding only when you ask, and they stay', async () => {
@@ -1545,7 +1555,7 @@ test('tickets are numbered, complete, and their divider drags', () => {
   const data = { ...demo, files: Object.keys(files).sort(), readFile: (f) => files[f], codeResults: {}, findings: [], threats: demo.threats.map((t) => ({ ...t, decision: 'accepted', why: 'No check.', rating: 'Easy.' })) };
   let state = update(initialState(data), '2');
   const screen = (s) => render(s, 130, 60).join('\n');
-  assert.match(screen(state), / 1\. ● [\s\S]* 2\. ● [\s\S]*/);
+  assert.match(screen(state), /1\. CRIT [\s\S]* 2\. HIGH [\s\S]* 3\. MED /);
   assert.match(screen(state), /TICKET 1 of 4[\s\S]*where to look, not proven[\s\S]*WHY IT IS POSSIBLE[\s\S]*LIKELIHOOD[\s\S]*DONE WHEN/);
   const at = (s) => { const row = render(s, 130, 30).find((l) => l.includes('TICKET 1 of')); return row.indexOf('│', 2) + 1; };
   const y = render(state, 130, 30).findIndex((l) => l.includes('TICKET 1 of')) + 1;
@@ -1553,10 +1563,123 @@ test('tickets are numbered, complete, and their divider drags', () => {
   const moved = dragDivider(state, 0, 60, 130);
   assert.equal(at(moved), 60);
   assert.equal(at(sizeKey(moved, '>', 130)), 64);
-  for (const line of render(dragDivider(state, 0, 500, 130), 130, 30)) assert.equal(line.length, 130);
+  for (const line of render(dragDivider(state, 0, 500, 130), 130, 30)) assert.equal(cells(line), 130);
   assert.deepEqual(sizesByTab(sizesByName(moved.sizes)), moved.sizes);
   // Widths saved before this tab existed follow their tab.
   assert.deepEqual(sizesByTab({ 1: [0.3, 0.3] }), { 2: [0.3, 0.3] });
+});
+
+// The TICKETS tab before anything is marked as real.
+const noTickets = (fields = {}) => {
+  const files = demoFiles();
+  return update(initialState({ ...demo, files: Object.keys(files).sort(), readFile: (f) => files[f], codeResults: {}, ...fields }), '2');
+};
+const textOn = (state, cols = 130, rows = 40) => render(state, cols, rows).join('\n');
+const chosenOn = (state) => render(state, 130, 40).find((l) => l.includes('▌'));
+// Where a text is on the screen, for a click.
+const spot = (state, text, cols = 130, rows = 40) => {
+  const lines = render(state, cols, rows);
+  const y = lines.findIndex((l) => l.includes(text));
+  return { x: width(lines[y].slice(0, lines[y].indexOf(text))) + 2, y: y + 1 };
+};
+
+test('TICKETS without a ticket lists what waits for you, and "a" makes the first one', () => {
+  const [lookup, search, signature] = demo.findings;
+  const [read, sql, refund, webhook] = demo.threats;
+  let state = noTickets({
+    findings: [{ ...signature, severity: 'low' }, { ...lookup, verdict: 'rejected' }, search],
+    threats: [{ ...read, decision: 'false_positive' }, { ...sql, check: { verdict: 'unsupported', evidence: '' } }, { ...refund, fixStatus: 'done' }, { ...webhook, fixStatus: 'accepted' }, { ...refund, id: 'T5', title: 'Flood the refund queue' }],
+  });
+  // Worst first, then what the AI doubts. What you judged, what is fixed and what has its risk kept are not there.
+  const rows = render(state, 130, 40).filter((l) => /(CODE REVIEW|THREAT MODEL) +│$/.test(l)).map((l) => l.replace(/^[│▌ ]+/, '').split(/ {2,}/).slice(0, 2).join(' '));
+  assert.deepEqual(rows, [`HIGH ${search.title}`, 'MED Flood the refund queue', `LOW ${signature.title}`, `CRIT ${lookup.title}`, `HIGH ${sql.title}`]);
+  assert.match(textOn(state), /No tickets yet[\s\S]*8 issues found[\s\S]*● 5 wait for you[\s\S]*WAITING FOR YOUR DECISION {2}1 of 5/);
+  // Keys that belong to a ticket leave the issues alone, above all "f".
+  for (const key of ['f', 'u', 's', 'e', 'c']) assert.equal(update(state, key).data, state.data);
+  state = update(update(update(state, 'j'), 'j'), 'k');
+  assert.match(chosenOn(state), /Flood the refund queue/);
+  state = update(state, 'a');
+  assert.deepEqual(buildTickets(state.data).map((t) => t.title), ['Flood the refund queue']);
+  assert.match(textOn(state), /1 tickets?[\s\S]*Flood the refund queue/);
+  // Undone, the page is back with the same issue chosen.
+  state = update(state, 'u');
+  assert.match(textOn(state), /No tickets yet[\s\S]*2 of 5/);
+  assert.match(chosenOn(state), /Flood the refund queue/);
+});
+
+test('an issue that waits opens where it was found', () => {
+  // Two findings in one file can share a title.
+  const [lookup] = demo.findings;
+  const twice = (line) => ({ ...lookup, startLine: line, endLine: line });
+  let state = noTickets({ findings: [twice(3), twice(44)] });
+  for (const line of [3, 44]) {
+    const opened = click(state, spot(state, `:${line} `), 130, 40);
+    assert.deepEqual([opened.tab, fixTarget(opened).file, fixTarget(opened).line], [CODE, lookup.file, line]);
+  }
+  state = update(state, 'down');
+  assert.equal(fixTarget(update(state, 'return')).line, 44);
+  assert.equal(fixTarget(update(state, 'o')).line, 44);
+  // A threat opens on THREAT MODEL, also if that tab was left on its diagram.
+  const diagram = { ...state, tm: { ...state.tm, section: 1, wide: true } };
+  const threat = click(diagram, spot(diagram, 'Forge a payment webhook'), 130, 40);
+  assert.deepEqual([threat.tab, fixTarget(threat).title], [THREATS, 'Forge a payment webhook']);
+  // The one you clicked is still chosen when you come back to a smaller screen.
+  assert.match(textOn(update(threat, '2'), 40, 14), /▌ MED {3}Forge a/);
+  // Dismissed there, the next one has taken its place when you come back.
+  const back = update(update(update(state, 'return'), 'f'), '2');
+  assert.match(textOn(back), /2 of 5/);
+  assert.match(chosenOn(back), /Read another user's invoice/);
+});
+
+test('the chosen issue stays chosen while a scan adds others', () => {
+  let state = { ...noTickets(), scanning: 'scanning · review 1/4' };
+  const more = (s, n) => ({ ...s, data: { ...s.data, findings: [...Array.from({ length: n }, (_, i) => ({ ...demo.findings[0], title: 'Anyone can call the admin API', startLine: i + 1 })), ...s.data.findings] } });
+  const before = chosenOn(state);
+  state = more(state, 1);
+  assert.equal(chosenOn(state), before);
+  assert.match(textOn(state), /scanning now[\s\S]*4 findings[\s\S]*2 of 8/);
+  assert.match(textOn(state), /Esc stop the scan/);
+  assert.deepEqual(update(state, 'a').data.findings.filter((f) => f.decision === 'accepted').map((f) => f.title), [demo.findings[0].title]);
+  // The list follows the one you moved to. Until you move, the worst stay in view.
+  assert.match(chosenOn(more(update(state, 'j'), 20)), /Read another user's invoice/);
+  assert.match(textOn(more(state, 20)), /1 of 28/);
+});
+
+test('TICKETS without a ticket says how far along you are, and starts a scan', () => {
+  const none = { findings: [], threats: [] };
+  const results = (fields) => Object.fromEntries(Object.keys(demoFiles()).map((f) => [f, { findings: [], hash: 'x', summary: '', ...fields }]));
+  const fresh = noTickets(none);
+  assert.match(textOn(fresh), /No tickets yet[\s\S]*start here[\s\S]* r {2}Scan this project /);
+  for (const next of [update(fresh, 'r'), click(fresh, spot(fresh, 'r  Scan this project'), 130, 40)]) assert.deepEqual([next.tab, next.pending], [CHAT, { type: 'scan' }]);
+  const running = { ...fresh, scanning: 'scanning · design' };
+  assert.match(textOn(running), /The scan is running[\s\S]*scanning now[\s\S]*no findings yet/);
+  assert.doesNotMatch(textOn(running), / r {2}Scan/);
+  // A stopped scan leaves results too, so the page never says that it is done or that the code is safe.
+  const nothing = textOn(noTickets({ ...none, codeResults: results({ modelHash: 'm:x' }) }));
+  assert.match(nothing, /No issues found so far\. That does not mean the code is safe\.[\s\S]*4 files reviewed[\s\S]*Scan again/);
+  // The model failed on every file, so nothing has been reviewed.
+  assert.match(textOn(noTickets({ ...none, codeResults: results({ modelHash: '' }) })), /start here/);
+  const judged = noTickets({ findings: demo.findings.map((f) => ({ ...f, decision: 'false_positive' })), threats: demo.threats.map((t) => ({ ...t, fixStatus: 'done' })) });
+  assert.match(textOn(judged), /No issue waits for your decision[\s\S]*nothing waits[\s\S]*3 false alarms[\s\S]*4 fixed or risk kept[\s\S]*Scan again/);
+});
+
+test('TICKETS without a ticket fits every screen', () => {
+  const long = { ...demo.findings[0], file: `packages/${'services/'.repeat(9)}invoice.controller.ts`, title: 'An invoice number from the request reaches the database without a check of who owns it' };
+  const states = [noTickets({ findings: [{ ...long, severity: 'unheard of' }] }), noTickets({ findings: Array.from({ length: 40 }, (_, i) => ({ ...long, startLine: i + 1 })) }), noTickets({ findings: [], threats: [] }), { ...noTickets({ findings: [], threats: [] }), scanning: 'scanning…' },
+    noTickets({ findings: demo.findings.map((f) => ({ ...f, decision: 'false_positive' })), threats: [] })];
+  for (const [i, state] of states.entries()) for (const cols of [40, 52, 60, 80, 97, 98, 99, 130, 200]) for (const rows of [14, 16, 20, 24, 30, 40, 60]) {
+    const at = `state ${i} at ${cols}x${rows}`;
+    const last = i < 2 ? update(state, 'pagedown') : state;
+    const lines = frame(last, cols, rows);
+    assert.equal(lines.length, rows, at);
+    for (const line of lines) assert.equal(width(line.map(([t]) => t).join('')), cols, at);
+    const page = lines.slice(4, -3);
+    assert.match(page.flat().map(([t]) => t).join(''), /No tickets/, at);
+    // The chosen issue, or the button, is always there. Only the issues themselves may be cut short.
+    if (i < 2) assert.ok(page.some((l) => l.some(([t]) => t === '▌ ')), at);
+    if (i === 2 || i === 4) assert.ok(page.some((l) => l.some(([, , target]) => target?.scan)), at);
+    for (const line of page) if (!line.some(([, , target]) => target?.waiting)) assert.doesNotMatch(line.map(([t]) => t).join(''), /…/, at);
+  }
 });
 
 test('a ticket can be edited, and the edits are saved with it', () => {
@@ -1596,7 +1719,7 @@ test('a ticket can be edited, and the edits are saved with it', () => {
   opened.persist(state.data);
   const again = openScreenData(root, { needModel: false }).data;
   assert.equal(buildTickets(again)[0].owner, 'Asha');
-  for (const w of [40, 100]) for (const line of render(update(state, 'e'), w, 24)) assert.equal(line.length, w);
+  for (const w of [40, 100]) for (const line of render(update(state, 'e'), w, 24)) assert.equal(cells(line), w);
   fs.rmSync(root, { recursive: true });
 });
 
@@ -1623,9 +1746,9 @@ test('a clicked finding opens on the whole screen, with tabs', () => {
   state = click(state, where(state, (t) => t.page === 3), 120, 36);
   assert.match(screen(), /▸FIX[\s\S]*SUGGESTED FIX/);
   state = update(update(state, 'n'), 'a');
-  assert.match(screen(), /✓ accepted +· +finding 2 of/);
+  assert.match(screen(), /✓ real +· +finding 2 of/);
   for (let page = 0; page < 5; page++) {
-    for (const w of [40, 80, 120]) for (const line of render({ ...state, code: { ...state.code, page, view: null } }, w, 24)) assert.equal(line.length, w);
+    for (const w of [40, 80, 120]) for (const line of render({ ...state, code: { ...state.code, page, view: null } }, w, 24)) assert.equal(cells(line), w);
   }
   // Esc goes back to the list, not to Chat.
   state = update(state, 'escape');
@@ -1770,13 +1893,13 @@ test('a hunt says what was vulnerable, safe and unsure, and saves only what stan
   const run = (more) => swarm({ ask, kinds: [kind], files: ['app.py'], readLines, current: () => data, apply: (next) => { data = next; }, ...more });
   const board = await run({ onEvent: (t) => said.push(t), onStep: (s) => stages.add(s.lane) });
   const stats = board.stats.ssrf;
-  assert.match(said.join('\n'), /matched 4 place\(s\) in 1 file[\s\S]*app\.py: 2 vulnerable, 1 safe, 1 unsure[\s\S]*Validating 2[\s\S]*Kept "bug 1"/);
+  assert.match(said.join('\n'), /matched 4 places in 1 file:[\s\S]*app\.py: 2 vulnerable, 1 safe, 1 unsure[\s\S]*Validating 2[\s\S]*Kept "bug 1"/);
   assert.deepEqual([...stages], ['hunt', 'check']);
   assert.deepEqual(stats.vulnerable.map((v) => [v.line, v.verdict]), [[1, 'confirmed']]);
   assert.equal(stats.safe, 2); // one judged safe, one disproved by validation
   assert.deepEqual(stats.unsure.map((u) => u.line), [3]); // the model did not answer for it
   assert.deepEqual(data.codeResults['app.py'].findings.map((f) => [f.by, f.tag, f.startLine]), [['hunt', 'ssrf', 1]]);
-  assert.match(report(kind, stats), /checked 4 place\(s\) in 1 file\(s\): 1 vulnerable, 0 already listed, 2 safe, 1 unsure/);
+  assert.match(report(kind, stats), /checked 4 places in 1 file: 1 vulnerable, 0 already listed, 2 safe, 1 unsure/);
   // Run again: the same finding is not listed twice.
   await run();
   assert.equal(data.codeResults['app.py'].findings.length, 1);
@@ -1839,7 +1962,7 @@ test('a red team scenario says which steps a finding backs, and drops what touch
   let state = update(initialState({ ...demo, redteam: { at: '2026-12-31T10:00:00Z', scenarios } }), '9');
   assert.equal(TABS[state.tab], 'PENTEST');
   const screen = render(state, 130, 70, { color: false }).join('\n');
-  assert.match(screen, /1 SCENARIO[\s\S]*1 of 3 steps cite a finding[\s\S]*assumed: nothing in the review shows this/);
+  assert.match(screen, /1 SCENARIO[\s\S]*1 of 3 steps cites a finding[\s\S]*assumed: nothing in the review shows this/);
   assert.deepEqual(update(state, 'r').pending, { type: 'redteam' });
   assert.match(render(update(initialState(demo), '9'), 80, 24, { color: false }).join('\n'), /PENTEST shows how the findings/);
 });
@@ -1867,7 +1990,7 @@ test('PENTEST draws the chain, keeps what you tested, ranks fixes and writes a r
   }
   assert.match(render(update(state, 'f'), 130, 40, { color: false }).join('\n'), /BEST FIXES FIRST[\s\S]*bug 9[\s\S]*in 2 of 2 scenarios/);
   assert.deepEqual(update(state, 'x').pending, { type: 'pentest-report' });
-  assert.match(pentestReport(data), /2 scenario\(s\), 1 tested, 1 reproduced[\s\S]*\| 1 \| bug 9 \| `app\.py:9` \| 2 \|[\s\S]*- \[x\] one/);
+  assert.match(pentestReport(data), /2 scenarios, 1 tested, 1 reproduced[\s\S]*\| 1 \| bug 9 \| `app\.py:9` \| 2 \|[\s\S]*- \[x\] one/);
 });
 
 test('cve: lock files parse into pinned packages', () => {
@@ -1948,7 +2071,7 @@ test('cve: an aborted check does throw so the UI can say "Stopped"', async () =>
 test('cve: reports read clearly', () => {
   const findings = [{ name: 'lodash', version: '4.17.4', ecosystem: 'npm', vulns: [{ id: 'CVE-2019-10744', osvId: 'GHSA-x', aliases: ['GHSA-x'], severity: 'critical', summary: 'Prototype pollution', fixed: '4.17.12' }] }];
   const audit = auditReport({ findings, audited: 12, error: '', lockfiles: [{ file: 'package-lock.json', count: 12 }] });
-  assert.match(audit, /read 12 package\(s\)/);
+  assert.match(audit, /read 12 packages/);
   assert.match(audit, /1 critical/);
   assert.match(audit, /`lodash@4\.17\.4`/);
   assert.match(audit, /CVE-2019-10744[\s\S]*fixed in 4\.17\.12/);
@@ -1970,7 +2093,7 @@ test('cve: lookup by id and by package name', async () => {
   const fetchPkg = async () => ({ ok: true, json: async () => ({ vulns: [{ id: 'GHSA-a', summary: 'one', database_specific: { severity: 'LOW' } }] }) });
   const byName = await lookup('lodash', { fetch: fetchPkg });
   assert.equal(byName.kind, 'package');
-  assert.match(lookupReport(byName, 'lodash'), /1 advisory\(ies\)/);
+  assert.match(lookupReport(byName, 'lodash'), /\(lodash\): 1 advisory across/);
 });
 
 test('cve: audit reports progress phases for a status line', async () => {
@@ -2078,7 +2201,7 @@ test('reach: traces findings to entry points over the call graph', () => {
 
   const report = reachReport(a, knowledge);
   assert.match(report, /1 reachable, 1 with no path/);
-  assert.match(report, /SQLi `api\.js:41`[\s\S]*reachable from \*\*POST \/run\*\* in 2 call\(s\)/);
+  assert.match(report, /SQLi `api\.js:41`[\s\S]*reachable from \*\*POST \/run\*\* in 2 calls/);
   assert.match(report, /handler \(api\.js:1\) → service \(api\.js:20\) → raw_query \(api\.js:40\)/);
   // Reachable critical sorts above the no-path and unknown ones.
   assert.ok(report.indexOf('SQLi `api.js:41`') < report.indexOf('Dead SQLi'));
@@ -2331,4 +2454,696 @@ test('a reply can be stopped after memory was cleaned up while it was arriving',
   for (let i = 0; i < 5; i++) { await new Promise((r) => setTimeout(r, 30)); collect(); }
   controller.abort();
   assert.equal(await Promise.race([reply, new Promise((r) => { setTimeout(r, 1000, 'still running').unref(); })]), 'AbortError');
+});
+
+// The chosen item of the list on the left, and how many items that list has on the screen.
+const pickedIn = (state) => chosenOn(state).slice(0, 31);
+const listed = (state) => render(state, 130, 40).filter((l) => /^│ [▌ ] ?\d+\. /.test(l)).length;
+// The made-up project on a tab. `fields` are results it should have besides, and keys are pressed there in turn.
+const sample = (tab, fields = {}, ...keys) => {
+  const files = demoFiles();
+  const data = { ...demo, files: Object.keys(files).sort(), readFile: (f) => files[f], codeResults: {}, artifacts: memoryArtifacts(), buildGraph: () => buildGraph(Object.keys(files), (f) => files[f]), ...fields };
+  return press({ ...initialState(data), tab: TABS.indexOf(tab) }, ...keys);
+};
+const press = (state, ...keys) => keys.reduce((s, key) => update(s, key), state);
+// Types into the search or a filter.
+const typeIn = (state, text) => [...text].reduce((s, ch) => finderKey(s, ch, { name: ch }), state);
+const enter = (state) => finderKey(state, '\r', { name: 'return' });
+const clickOn = (state, text, cols = 130, rows = 40) => click(state, spot(state, text, cols, rows), cols, rows);
+const tabOf = (state) => TABS[state.tab];
+const bottom = (state, cols = 130, rows = 40) => render(state, cols, rows).at(-2);
+const never = { threats: [], findings: [], components: [], entries: [], exits: [], actors: [], assets: [], dfd: null, hld: null, boundaries: [] };
+// A scenario that PENTEST could show.
+const chain = (fields = {}) => ({ title: 'Read every invoice', severity: 'critical', attacker: 'Anyone', goal: 'Data', impact: 'Names leak', stoppedBy: 'Check the owner', done: [], testSteps: ['Ask for the invoice of another user'],
+  steps: [{ action: 'Change the number', proven: true, refs: [{ id: 'F1', kind: 'finding', label: 'No ownership check', file: 'api/invoices.py', line: 44 }] }], ...fields });
+
+test('Ctrl+K finds a tab, an action, an issue, a file or a setting, and goes there', () => {
+  const find = (text) => typeIn(openFinder(sample('CHAT')), text);
+  const went = (text) => { const next = enter(find(text)); return [tabOf(next), next.palette, next.pending]; };
+  assert.match(textOn(find('')), /SEARCH[\s\S]*▌ Scan this project +\/scan[\s\S]*↓ \d+ more/);
+  assert.deepEqual(went('overview'), ['OVERVIEW', null, null]);
+  assert.deepEqual(went('scan this'), ['CHAT', null, { type: 'scan' }]);
+  assert.deepEqual(went('check the dep'), ['CHAT', null, { type: 'command', text: '/cve' }]);
+  assert.deepEqual(went('quit'), ['CHAT', null, { type: 'quit' }]);
+  assert.deepEqual(went('as sarif'), ['ARTIFACTS', null, { type: 'press', key: 's' }]);
+  const shown = (text) => textOn(enter(find(text)));
+  assert.match(shown('sql injection'), /▸THREAT MODEL[\s\S]*▌2\. HIGH SQL injection/);
+  assert.match(shown('variable time'), /▸SECURE CODE REVIEW[\s\S]*Signature compared in variable time/);
+  assert.match(shown('refunds.py'), /▸SECURE CODE REVIEW[\s\S]*▌· api\/refunds\.py/);
+  assert.equal(SETTINGS[enter(find('spacing')).setting].key, 'spacing');
+  // A name counts for more than a place: the file comes before the findings in it.
+  assert.match(chosenOn(find('invoices')), /api\/invoices\.py +file/);
+  assert.match(textOn(find('zzzz')), /0 matches[\s\S]*Nothing matches/);
+  assert.ok(enter(find('zzzz')).palette);
+  // A ticket is found once there is one, and what runs is stopped from here.
+  const real = sample('CHAT', { threats: demo.threats.map((t) => ({ ...t, decision: 'accepted' })) });
+  assert.match(textOn(enter(typeIn(openFinder(real), buildTickets(real.data)[3].id))), /TICKET 4 of 4/);
+  assert.deepEqual(enter(typeIn(openFinder({ ...real, scanning: 'scanning…' }), 'the scan')).pending, { type: 'stop' });
+});
+
+test('the search box is on top of the tab: keys and clicks stay in it', () => {
+  const state = openFinder(sample('SECURE CODE REVIEW'));
+  const down = finderKey(finderKey(state, '', { name: 'down' }), '', { name: 'down' });
+  assert.match(textOn(down), /▌ Open another chat/);
+  assert.equal(finderKey(down, '', { name: 'escape' }).palette, null);
+  assert.equal(finderKey(down, '', { name: 'k', ctrl: true }).palette, null);
+  // Beside the box a click only closes it, even where a button was. On a row it does what the row says.
+  const beside = click(state, { x: 4, y: 12 }, 130, 40);
+  assert.deepEqual([beside.palette, beside.code.open, tabOf(beside)], [null, false, 'SECURE CODE REVIEW']);
+  assert.equal(clickOn(state, 'Open another chat').chats.length, 2);
+  assert.equal(wheel(state, { x: 60, y: 20, wheel: 'down' }, 130, 40).palette.at, 1);
+  // Keys can come faster than the screen is drawn. They never go past either end.
+  const held = (name, n) => Array(n).fill(0).reduce((s) => finderKey(s, '', { name }), typeIn(state, 'overview'));
+  for (const s of [held('down', 300), held('up', 3), held('pagedown', 9)]) assert.ok(enter(s).palette === null);
+  // The lines behind the box can have wide letters where the box begins.
+  const wide = openFinder(sample('SECURE CODE REVIEW', { findings: demo.findings.map((f) => ({ ...f, title: `x${'漢字'.repeat(30)}` })) }));
+  for (let cols = 90; cols < 94; cols++) for (const line of render(wide, cols, 30)) assert.equal(width(line), cols);
+  // A pasted line break does not choose anything.
+  const pasted = [['', { name: 'paste-start' }], ['web', {}], ['\r', { name: 'return' }], ['', { name: 'paste-end' }]].reduce((s, [ch, key]) => finderKey(s, ch, key), state);
+  assert.equal(pasted.palette.typed, 'web');
+  for (const [cols, rows] of [[40, 14], [60, 18], [84, 24], [200, 60]]) for (const typed of ['', 'i', 'zzzz']) {
+    const lines = frame(typeIn(state, typed), cols, rows);
+    for (const line of lines) assert.equal(width(line.map(([t]) => t).join('')), cols, `${typed} at ${cols}x${rows}`);
+    assert.ok(lines.some((line) => line.some(([, , target]) => target?.shut)), 'there is always something beside it to click');
+  }
+});
+
+test('"/" filters a list by words, and by what its items are', () => {
+  assert.ok(passes('sql is:high', 'SQL injection api/orders.py', ['high', 'open']));
+  assert.ok(!passes('sql is:low', 'SQL injection', ['high']) && !passes('sql xss', 'SQL injection') && passes('', 'anything'));
+  const asked = press(sample('SECURE CODE REVIEW'), '/');
+  assert.match(bottom(asked), /words to look for, or is:open/);
+  const some = typeIn(asked, 'signature');
+  assert.match(bottom(some), /\/ signature +1 of 3/);
+  assert.match(textOn(some), /FINDINGS +× \/signature[\s\S]*▌1\. MED \[T4\] Signature/);
+  assert.match(textOn(some), /│ ▌1 webhooks\/verify\.py +1 open/); // the file of what was found, whatever its name
+  assert.doesNotMatch(textOn(some), /1 open[\s\S]*1 open/);
+  const none = textOn(typeIn(asked, 'zzzz'));
+  assert.match(none, /FINDINGS +× \/zzzz[\s\S]*Nothing matches the filter/);
+  assert.doesNotMatch(none, /\d of 0/);
+  // Enter keeps it, and the keys are commands again. Another word can be added, × or Esc shows all.
+  const kept = enter(some);
+  assert.deepEqual([kept.typing, kept.code.find], [null, 'signature']);
+  assert.equal(typeIn(press(kept, '/'), 'x').code.find, 'signature x');
+  assert.equal(enter(typeIn(some, ' ')).code.find, 'signature');
+  for (const all of [clickOn(kept, '× /signature'), press(kept, 'escape'), finderKey(some, '', { name: 'escape' })]) assert.deepEqual([all.code.find, all.typing, tabOf(all)], ['', null, 'SECURE CODE REVIEW']);
+  assert.ok(closes(kept) && !closes(press(kept, 'escape')));
+  // Half a word does not move you for good: "is" is not in the last finding, but "is:open" is what it is.
+  const last = press(sample('SECURE CODE REVIEW'), 'end', '/');
+  const where = (s) => [s.code.file, s.code.pick];
+  assert.notDeepEqual(where(typeIn(last, 'is')), where(last));
+  assert.deepEqual(where(typeIn(last, 'is:open')), where(last));
+  // The arrows and the wheel move in what is left while you type, and the next letter goes on from there.
+  const open = typeIn(asked, 'is:open');
+  for (const second of [finderKey(open, '', { name: 'down' }), wheel(open, { x: 5, y: 12, wheel: 'down' }, 130, 40)]) {
+    assert.match(textOn(second), /FINDINGS {2}2 of 3/);
+    assert.deepEqual(where(typeIn(second, ' ')), where(second));
+    assert.ok(second.typing);
+  }
+  const ends = enter(typeIn(asked, 'v')); // in the first and the last finding, and not in the one between them
+  assert.deepEqual([listed(ends), chosenOn(ends).includes('CRIT'), chosenOn(press(ends, 'j')).includes('MED')], [2, true, true]);
+  // Each list has one.
+  const left = (tab, fields, keys, text) => bottom(typeIn(press(sample(tab, fields, ...keys), '/'), text)).match(/(\d+) of (\d+)/).slice(1).map(Number);
+  const real = { threats: demo.threats.map((t, i) => ({ ...t, decision: 'accepted', fixStatus: i ? 'todo' : 'doing' })), findings: [] };
+  assert.deepEqual(left('TICKETS', real, [], 'is:doing'), [1, 4]);
+  assert.deepEqual(left('TICKETS', {}, [], 'sql'), [2, 7]); // what waits, as there is no ticket
+  assert.deepEqual(left('THREAT MODEL', {}, [']', ']'], 'refund'), [1, 4]);
+  assert.deepEqual(left('THREAT MODEL', {}, [']', ']'], 'is:spoofing is:open'), [1, 4]);
+  assert.deepEqual(left('GRAPHS', {}, [], 'refunds'), [1, 4]);
+  assert.deepEqual(left('ARTIFACTS', {}, ['t', 'c'], 'threat'), [1, 2]);
+  assert.ok(left('HELP', {}, [], 'sarif')[0] < 5);
+  // Not where there is no list, and it is never read as a command.
+  assert.equal(press(sample('OVERVIEW'), '/').typing, null);
+  assert.equal(press(sample('SECURE CODE REVIEW', {}, 'return'), '/').typing, null);
+  assert.equal(typeIn(asked, 'af').data, asked.data);
+});
+
+test('what you decide on stays in a filtered list until you move on', () => {
+  for (const [tab, find, keys] of [['SECURE CODE REVIEW', (s) => s.code.find, []], ['THREAT MODEL', (s) => s.tm.find, [']', ']']]]) {
+    const open = enter(typeIn(press(sample(tab, {}, ...keys), '/'), 'is:open'));
+    const total = listed(open);
+    const decided = press(open, 'f');
+    assert.deepEqual([listed(decided), pickedIn(decided)], [total, pickedIn(open)], tab);
+    assert.match(textOn(decided), /u {2}undo this decision/, tab);
+    assert.equal(listed(press(decided, 'u')), total, tab);
+    const moved = press(decided, 'j');
+    assert.deepEqual([listed(moved), find(moved)], [total - 1, 'is:open'], tab);
+    assert.notEqual(pickedIn(moved), pickedIn(open));
+  }
+});
+
+test('the numbers at the top say what waits, and open it', () => {
+  const state = sample('GRAPHS');
+  assert.match(render(state, 130, 40)[1], /1 CRIT {2}1 HIGH {2}1 MED/);
+  assert.match(render(state, 130, 40)[3], /THREAT MODEL 4 +SECURE CODE REVIEW 3/);
+  const high = clickOn(state, '1 HIGH');
+  assert.deepEqual([tabOf(high), high.code.find], ['SECURE CODE REVIEW', 'is:open is:high']);
+  assert.match(chosenOn(high), /Search text/);
+  const open = press(sample('SECURE CODE REVIEW'), 'return');
+  assert.equal(listed(clickOn(open, '1 HIGH')), 1); // not under the finding that was open
+  // Findings first, then threats, and then nothing waits.
+  const judged = (list, n = Infinity) => list.map((x, i) => (i < n ? { ...x, decision: 'false_positive' } : x));
+  const threats = sample('GRAPHS', { findings: judged(demo.findings), threats: judged(demo.threats, 1) });
+  assert.match(textOn(clickOn(threats, '3 threats to check')), /▸THREAT MODEL 3[\s\S]*THREATS {2}1 of 3/);
+  assert.match(render(sample('GRAPHS', { findings: judged(demo.findings), threats: judged(demo.threats) }), 130, 40)[1], /all triaged ✓/);
+  assert.doesNotMatch(render(sample('GRAPHS', never), 130, 40)[1], /triaged|CRIT|to check/);
+  const busy = { ...state, scanning: 'scanning · threats 2/9' };
+  assert.equal(tabOf(clickOn(busy, 'scanning · threats')), 'CHAT');
+  // A ticket that is open, and a scenario that is not tested, wait too.
+  const more = sample('CHAT', { threats: demo.threats.map((t, i) => ({ ...t, decision: 'accepted', fixStatus: i ? 'done' : 'todo' })), redteam: { at: '2026-12-31T10:00:00Z', scenarios: [chain(), chain({ status: 'yes' })] } });
+  assert.match(render(more, 140, 40)[3], /TICKETS 1 .*PENTEST 1 /);
+});
+
+test('every tab has a name on the smallest screen', () => {
+  const notes = Array(TABS.length).fill(['12', 'amber']);
+  for (const w of [38, 50, 64, 78, 98, 128, 200]) for (const some of [notes, Array(TABS.length).fill(null)]) for (const chosen of TABS.keys()) {
+    const { spans, under: [from, to] } = tabRow(chosen, some, w);
+    const row = spans.map(([t]) => t).join('');
+    assert.ok(width(row.trimEnd()) <= w, `${w}: ${row}`);
+    for (const tab of TABS.keys()) assert.ok(spans.some(([t, , target]) => target?.tab === tab && t.trim()), `tab ${tab} at ${w}`);
+    assert.ok(row.slice(from, to).trim(), 'the line is under the chosen name');
+  }
+  // A number is left out last: the names get shorter first.
+  const some = Array.from(TABS, (_, tab) => (tab === TICKETS ? ['12', 'amber'] : null));
+  assert.match(tabRow(CHAT, some, 78).spans.map(([t]) => t).join(''), /TICKETS 12 /);
+  assert.match(tabRow(CHAT, some, 50).spans.map(([t]) => t).join(''), /TKT 12 /);
+});
+
+test('the keys at the bottom can be clicked, and do what they say', () => {
+  assert.deepEqual(['?', 'Enter', 'Ctrl+K', '⇧Tab', 'j/k'].map(keyOf), [['?', { name: '?' }], ['', { name: 'return' }], ['', { name: 'k', ctrl: true }], ['', { name: 'tab', shift: true }], null]);
+  const state = { ...sample('SECURE CODE REVIEW'), usage: { context: 1, window: 0, tokens: 184_000 } };
+  const clicked = (text) => { const line = bottom(state); return click(state, { x: width(line.slice(0, line.indexOf(text))) + 2, y: 39 }, 130, 40).pending; };
+  for (const [text, key] of [['a real', 'a'], ['f false alarm', 'f'], ['Ctrl+K search', 'Ctrl+K'], ['? help', '?']]) assert.deepEqual(clicked(text), { type: 'press', key });
+  assert.equal(clicked('j/k move'), null);
+  // Only what does something now: once decided it can be undone, and nothing is offered for a finding that is not there.
+  assert.match(bottom(state), /a real {2}f false alarm/);
+  const decided = { ...press(state, 'a'), flash: '' };
+  assert.match(bottom(decided), /u undo/);
+  assert.doesNotMatch(bottom(decided), /a real/);
+  const fresh = bottom({ ...sample('SECURE CODE REVIEW', never), local: true });
+  assert.match(fresh, /r scan /);
+  assert.doesNotMatch(fresh, /a real|fix→Claude|Enter open/);
+  assert.doesNotMatch(bottom({ ...sample('PENTEST', never), scanning: 'scanning…' }), /r scan/);
+  assert.match(bottom({ ...sample('PENTEST', never), scanning: 'scanning…' }), /Esc stop the scan/);
+  for (const [tab, ...keys] of [['SECURE CODE REVIEW'], ['THREAT MODEL', ']', ']']]) {
+    const real = { ...sample(tab, {}, ...keys), local: true };
+    assert.match(bottom(real, 180), /r rescan/, tab);
+    assert.doesNotMatch(bottom({ ...real, scanning: 'scanning…' }, 180), /r (re)?scan/, tab);
+  }
+  // No key is cut, and the way to the rest of them is always there.
+  for (const tab of TABS.slice(1)) for (const cols of [40, 60, 80, 100, 130, 180]) {
+    const line = bottom({ ...sample(tab), usage: state.usage }, cols, 30);
+    assert.doesNotMatch(line, /…/, `${tab} at ${cols}`);
+    assert.match(line, tab === 'HELP' ? /Esc chat/ : /\? help/, `${tab} at ${cols}`);
+  }
+  assert.equal(width(buttons([['a', 'real'], ['f', 'false alarm'], ['Enter', 'open']], 30).map(([t]) => t).join('')), 26);
+});
+
+test('the bottom line says what just happened', () => {
+  const said = (flash) => frame({ ...sample('GRAPHS'), flash }, 130, 40).at(-2).filter(([t]) => t.trim()).slice(1, 3).map(([t, look]) => `${look}${t}`);
+  assert.deepEqual([said('Saved.')[0], said('✗ Could not save')[0], said('? Press q again')[0], said('Sending…')[0]], ['tealBold ✓', 'critical ✗', 'amber ?', 'amber ●']);
+  const decided = press(sample('SECURE CODE REVIEW'), 'a');
+  assert.match(bottom(decided), /✓ Marked as real\. It is in TICKETS now\./);
+  assert.match(bottom(press(decided, 'u')), /Decision undone/);
+  assert.match(bottom(press(sample('THREAT MODEL', {}, ']', ']'), 'f')), /false alarm/);
+});
+
+test('the numbers on TICKETS show only the tickets they count', () => {
+  const state = sample('TICKETS', { threats: demo.threats.map((t, i) => ({ ...t, decision: 'accepted', fixStatus: i ? 'todo' : 'doing' })), findings: [] });
+  assert.match(textOn(state), /4 tickets +3 to do +1 in progress/);
+  const some = clickOn(state, '3 to do');
+  assert.equal(listed(some), 3);
+  assert.match(textOn(some), /× \/is:todo[\s\S]*TICKET 1 of 3/);
+  assert.equal(listed(clickOn(some, '4 tickets')), 4);
+  // A ticket has only the buttons that do something, and its numbers are never cut.
+  assert.doesNotMatch(textOn(state), / o {2}code /);
+  assert.match(textOn(sample('TICKETS', { findings: demo.findings.map((f) => ({ ...f, decision: 'accepted' })) })), / o {2}code /);
+  const both = sample('TICKETS', { threats: state.data.threats });
+  assert.match(render(both, 130, 40)[5], /4 tickets +3 to do +1 in progress +w +3 issues wait for you/);
+  for (let cols = 40; cols < 130; cols += 3) assert.doesNotMatch(render(both, cols, 24)[5], /…/, `${cols}`);
+});
+
+test('OVERVIEW says what to do next, and goes there', () => {
+  const steps = (fields) => nextSteps(sample('OVERVIEW', fields).data).map((s) => s.text);
+  const real = (list, n = Infinity) => list.map((x, i) => ({ ...x, decision: i < n ? 'accepted' : 'false_positive' }));
+  assert.deepEqual(steps(), ['Decide on 3 findings', 'Decide on 4 threats', 'Build a pentest plan', 'Save a report']);
+  assert.deepEqual(steps({ findings: [], threats: real(demo.threats, 2) }), ['Fix 2 tickets', 'Build a pentest plan', 'Save a report'].filter((s) => steps({ findings: [], threats: real(demo.threats, 2) }).includes(s)));
+  assert.deepEqual(steps({ findings: real(demo.findings, 1), threats: real(demo.threats, 0), redteam: { scenarios: [chain()] } }), ['Fix 1 ticket', 'Test 1 scenario', 'Save a report']);
+  assert.deepEqual(steps({ findings: [], threats: [] }), ['Save a report']);
+  const state = sample('OVERVIEW');
+  for (const next of [press(state, 'return'), clickOn(state, 'Decide on 3 findings')]) assert.deepEqual([tabOf(next), next.code.find], ['SECURE CODE REVIEW', 'is:open']);
+  assert.equal(tabOf(clickOn(state, 'Save a report')), 'ARTIFACTS');
+  // A number opens what it counts, and a cell of the map its threats.
+  assert.match(textOn(clickOn(state, '7  wait for a decision')), /▸TICKETS[\s\S]*1 of 7/);
+  const some = sample('OVERVIEW', { findings: real(demo.findings, 1) }); // a ticket, and four threats that wait
+  assert.match(textOn(clickOn(some, '4  wait for a decision')), /WAITING FOR YOUR DECISION {2}1 of 4[\s\S]*back to 1 ticket/);
+  assert.match(textOn(clickOn(state, 'threats in the model')), /THREATS {2}1 of 4/);
+  const cells = frame(state, 130, 40).flat().filter(([, , target]) => target?.filter?.startsWith('is:likelihood'));
+  assert.ok(cells.length);
+  assert.equal(cells.reduce((n, [text]) => n + (Number(text) || 0), 0), demo.threats.length);
+  for (const [text, , target] of cells.filter(([t]) => Number(t))) {
+    const inside = click(state, spotOf(state, target), 130, 40);
+    assert.equal(tabOf(inside), 'THREAT MODEL');
+    assert.equal(listed(inside), Number(text), target.filter);
+  }
+  assert.match(textOn(clickOn(state, 'Tampering')), /THREATS[^│]*× \/tampering[\s\S]*SQL injection/);
+});
+// The first place on the screen with this target.
+const spotOf = (state, target) => {
+  for (const [y, line] of frame(state, 130, 40).entries()) {
+    let x = 1;
+    for (const [text, , at] of line) {
+      if (at && text && JSON.stringify(at) === JSON.stringify(target)) return { x, y: y + 1 };
+      x += width(text);
+    }
+  }
+};
+
+test('CHAT offers ways to start, and /help opens at its top', () => {
+  const state = sample('CHAT');
+  assert.match(textOn(state), / Tab {3}What should I fix first, and why\?[\s\S]*Explain the worst finding/);
+  chatKey(state.chat, '', { name: 'tab' });
+  assert.equal(state.chat.input, 'What should I fix first, and why?');
+  assert.doesNotMatch(textOn(state), /Explain the worst finding/);
+  state.chat.input = 'my own question';
+  render(state, 130, 40);
+  chatKey(state.chat, '', { name: 'tab' });
+  assert.equal(state.chat.input, 'my own question');
+  state.chat.input = '';
+  assert.equal(clickOn(state, 'What could an attacker reach').chat.input, 'What could an attacker reach from outside?');
+  const fresh = sample('CHAT', never);
+  assert.match(textOn(fresh), / Tab {3}\/scan {2}find threats and bugs/);
+  // On a short screen the first is above the input, and Tab never types what is not shown.
+  assert.match(textOn(fresh, 80, 24), /Tab {3}\/scan/);
+  const talked = sample('CHAT');
+  render(talked, 130, 40); // it was offered here, and no longer is
+  talked.chat.log.push({ kind: 'user', text: 'hi' }, { kind: 'assistant', text: 'Hello.' });
+  render(talked, 130, 40);
+  chatKey(talked.chat, '', { name: 'tab' });
+  assert.equal(talked.chat.input, '');
+
+  talked.chat.input = '/help';
+  submit(talked.chat);
+  const lines = render(talked, 80, 24);
+  assert.match(lines[7], /ASK/);
+  assert.match(lines.join('\n'), /↓ \d+ newer lines · End/);
+  chatKey(talked.chat, '', { name: 'end' });
+  assert.doesNotMatch(textOn(talked, 80, 24), /newer line/);
+  chatKey(talked.chat, '', { name: 'home' });
+  assert.match(textOn(talked, 80, 24), /❯ hi/);
+  // Every command is there, in two columns if they fit, and one that is clicked is typed.
+  for (const name of ['/scan', '/swarm', '/cve', '/reach', '/skill', '/mcp']) assert.match(textOn(talked, 160, 60), new RegExp(`${name} {2,}\\S`));
+  assert.match(clickOn(talked, '/swarm', 160, 60).chat.input, /^\/swarm/);
+});
+
+test('a tool that asks can be answered with a click', () => {
+  for (const [button, answer, note] of [['yes', 'yes', 'Allowed once.'], ['no', 'no', 'Not allowed.'], ['always', 'always', 'Allowed until you quit.']]) {
+    const state = sample('CHAT');
+    const given = [];
+    chatEvent(state.chat, { type: 'approve', server: 'tracker', tool: 'search', args: '{}', answer: (said) => given.push(said) });
+    state.chat.busy = Date.now();
+    const y = render(state, 130, 40).findIndex((l) => /allow it\? +yes +no +always, until you quit/.test(l));
+    click(state, { x: render(state, 130, 40)[y].indexOf(` ${button}`) + 2, y: y + 1 }, 130, 40);
+    assert.deepEqual([given, state.chat.ask, state.chat.log.at(-1).text], [[answer], null, note]);
+  }
+});
+
+test('the wheel moves what is under the pointer', () => {
+  const at = (state, x, y, way = 'down') => wheel(state, { x, y, wheel: way }, 130, 40);
+  const shown = (state) => { render(state, 130, 40); return state; };
+  const code = shown(sample('SECURE CODE REVIEW'));
+  assert.deepEqual([at(code, 10, 15).code.pick, at(code, 10, 15).code.file], [0, 1], 'the next finding');
+  assert.equal(at(code, 60, 30, 'up').code.scroll, code.code.scroll - 3);
+  assert.equal(at(code, 60, 30, 'up').code.file, code.code.file);
+  assert.deepEqual([at(code, 60, 9).code.file, at(code, 60, 9).code.scroll < 30], [3, true], 'three files on');
+  assert.equal(at(code, 110, 20).code.detail, 3);
+  const real = shown(sample('TICKETS', { threats: demo.threats.map((t) => ({ ...t, decision: 'accepted' })) }));
+  assert.notEqual(at(real, 10, 12).tickets.ticket, real.tickets.ticket);
+  assert.deepEqual([at(real, 90, 20).tickets.scroll, at(real, 90, 20).tickets.ticket], [3, real.tickets.ticket]);
+  const plan = shown(sample('PENTEST', { redteam: { scenarios: [chain(), chain({ title: 'Another' })] } }));
+  assert.deepEqual([at(plan, 10, 12).redteam.pick, at(plan, 100, 20).redteam.scroll], [1, 3]);
+  // It is no answer to a question, and typing stays where it is.
+  const asks = { ...sample('SETTINGS', {}, ']'), integrations: { servers: [{ name: 'tracker', what: 'x' }], skills: [] } };
+  const removing = press(asks, 'x');
+  assert.equal(removing.pref.confirm, 'tracker');
+  assert.equal(at(removing, 60, 20), removing);
+  assert.equal(clickOn(removing, 'keep it').pending.key, 'n');
+});
+
+test('SECURE CODE REVIEW says apart how many files and how many lines are out of sight', () => {
+  const files = Array.from({ length: 30 }, (_, i) => `src/part-${String(i).padStart(2, '0')}/handler.ts`);
+  const one = { title: 'Input is not checked', severity: 'high', startLine: 40, endLine: 41, why: 'w', flow: [], evidence: 'e', fix: 'f' };
+  const state = sample('SECURE CODE REVIEW', { files, findings: [], readFile: () => Array.from({ length: 80 }, (_, i) => `line ${i + 1}`), codeResults: { [files[14]]: { hash: 'x', summary: '', findings: [one] } } });
+  const lines = render(state, 130, 40);
+  const shown = lines.filter((l) => /src\/part-\d+\/handler\.ts +(not reviewed|1 open)/.test(l)).length;
+  const between = lines.findIndex((l) => l.includes('── src/part-14/handler.ts ─'));
+  const [, above] = lines[6].match(/↑ (\d+) more/);
+  const [, below, up] = lines[between].match(/↓ (\d+) files ─ ↑ (\d+) lines ─ │/);
+  assert.equal(Number(above) + shown + Number(below), files.length);
+  assert.equal(Number(up), state.code.scroll);
+  assert.match(lines[between + 1], new RegExp(`│ +${Number(up) + 1} │ line ${Number(up) + 1} `));
+
+  // A click moves the part that it speaks of, and leaves the other.
+  const go = (text) => clickOn(state, text).code;
+  const { file, scroll } = state.code;
+  assert.ok(go(`↑ ${above} more`).file < file);
+  assert.ok(go(`↓ ${below} files`).file > file);
+  for (const [text, by] of [[`↑ ${up} lines`, -10], [lines.at(-3).match(/↓ \d+ more/)[0], 10]]) assert.deepEqual([go(text).file, go(text).scroll], [file, scroll + by], text);
+
+  // Without room for both, the files are counted: the code has its line numbers.
+  const narrow = render({ ...state, code: { ...state.code, column: 1 } }, 40, 24).join('\n');
+  assert.match(narrow, /── …\S*handler\.ts ─+ ↓ \d+ files ─ │/);
+  // And when nothing is out of sight, nothing is said.
+  assert.doesNotMatch(textOn(sample('SECURE CODE REVIEW', { files: files.slice(0, 2), findings: [], readFile: () => ['one line'] })), /[↑↓] \d+ (more|files?|lines?)/);
+});
+
+test('a name in a diagram goes on two lines before it is cut', () => {
+  const draw = (names, w = 63) => {
+    const dfd = { externals: [names[0]], processes: [{ id: 'P1', name: names[1], files: [] }], stores: [names[2]], flows: [{ id: 'F1', from: names[0], to: names[1], data: 'd', crosses: true }, { id: 'F2', from: names[1], to: names[2], data: 'd', crosses: false }] };
+    return wholeDiagram(dfd, w, () => null).slice(1).map((line) => line.map(([t]) => t).join('')).filter((l) => !/^F\d /.test(l));
+  };
+  const boxes = (lines) => lines.flatMap((l) => [...l.matchAll(/│ (\S.{11}) │/g)].map((m) => m[1].trim()));
+  assert.deepEqual(boxes(draw(['Payment provider', 'payment_service', 'PaymentDatabase'])).sort(), ['Database', 'Payment', 'Payment', 'payment_', 'provider', 'service']);
+  assert.deepEqual(boxes(draw(['Internationalization', 'A very long name that needs more', 'DB'])).sort(), ['A very long', 'DB', 'Internationa', 'lization', 'name that n…']);
+  // Short names leave the drawing as small as it was, and a line still leaves from the first line of a box.
+  const [small, tall] = [draw(['User', 'API', 'DB']), draw(['User', 'Payment provider', 'DB'])];
+  assert.equal(tall.length, small.length + 1);
+  assert.ok(tall.some((l) => /▶│ Payment +│─/.test(l)), tall.join('\n'));
+  // One element on its own is named in full.
+  const long = 'Accounts receivable reconciliation service (nightly)';
+  const whole = { externals: [long], processes: [], stores: [], flows: [] };
+  assert.match(aroundElement(whole, elements(whole)[0], 63, () => null).map((l) => l.map(([t]) => t).join('')).join('\n'), /┃ Accounts receivable reconciliation service \(nightly\) ┃/);
+
+  const scenario = (label) => render({ ...sample('PENTEST', { redteam: { at: '', scenarios: [chain({ steps: [{ action: 'a', proven: true, refs: [{ kind: 'finding', label, file: 'a.js', line: 1 }] }] })] } }) }, 140, 42).join('\n');
+  const pentest = scenario('No ownership check on the invoice lookup');
+  assert.match(pentest, /│ No ownership check +│[\s\S]*│ on the invoice +│[\s\S]*│ lookup +│/);
+  assert.match(scenario('one two three four five six seven eight nine ten eleven twelve thirteen fourteen'), /│ [a-z ]+… +│/);
+});
+
+test('a text that does not fit says so, or is left out whole', () => {
+  // One below the other, the boxes of PENTEST have one line each.
+  const plan = (cols) => textOn(sample('PENTEST', { redteam: { at: '', scenarios: [chain({ impact: 'Names, addresses and amounts of all customers leak' })] } }), cols);
+  assert.match(plan(50), /IMPACT +Names, addresses [a-z ]*… /);
+  assert.match(plan(140), /│ Names, addresses and +│[\s\S]*│ amounts of all +│[\s\S]*│ customers leak +│/);
+  assert.match(plan(140), /1 of 1 step cites a finding/);
+  const list = (cols) => textOn(press(sample('TICKETS', { findings: demo.findings.map((f, i) => ({ ...f, decision: i ? null : 'accepted' })) }), 'w'), cols);
+  assert.match(list(100), /make a ticket of it\. Enter shows the details first\. /);
+  assert.match(list(60), /Mark an issue as real to make a ticket of it\. +│/);
+  assert.doesNotMatch(list(60), /Enter shows/);
+  assert.doesNotMatch(list(42), /Mark an issue/);
+});
+
+test('the path through the threat model cuts names only when the line is full', () => {
+  const title = 'Read the invoices of every other customer by changing the number';
+  const state = sample('THREAT MODEL', { threats: [{ ...demo.threats[0], title }] }, ']', ']');
+  const path = (cols) => render(state, cols, 40).find((l) => l.includes('PATH'));
+  assert.ok(path(140).includes(`${title} ▸ Invoice data`), path(140));
+  // The long name gives way, and the short ones beside it stay whole.
+  assert.match(path(80), /Outside user ▸ Read the [a-z ]{20,}… ▸ Invoice data/);
+  for (const cols of [40, 60, 80, 100]) assert.equal(cells(path(cols)), cols);
+});
+
+test('only an issue that you chose can be sent to Claude Code', () => {
+  // The sections: diagram, components, threats, entry points, exit points, actors, assets, remediations.
+  const state = (n) => sample('THREAT MODEL', {}, ...Array(n).fill(']'));
+  for (const n of [0, 1, 2, 3, 4, 5, 6, 7]) {
+    const issue = n === 2 || n === 7;
+    assert.equal(/Fix in Claude/.test(textOn(state(n), 160)), issue, `section ${n}`);
+    assert.equal(update(state(n), 'c').pending?.type, issue ? 'fix' : undefined, `section ${n}`);
+  }
+  // What is sent is what the screen names.
+  for (const n of [2, 7]) assert.ok([demo.threats[0].title, demo.findings[0].title].includes(fixTarget(state(n)).title));
+});
+
+test('reports use the words of the screens, and leave out false alarms', () => {
+  const [a, b, c] = demo.findings;
+  const threats = demo.threats.map((t, i) => ({ ...t, decision: ['accepted', 'false_positive'][i] ?? null }));
+  const { data } = sample('ARTIFACTS', { threats, findings: [{ ...a, decision: 'accepted' }, { ...b, endLine: b.startLine + 2, decision: 'accepted', fixStatus: 'doing' }, { ...c, decision: 'false_positive' }] });
+  const threat = threatReport(data);
+  assert.ok(threat.includes(`## ${threats[0].id}`) && !threat.includes(`## ${threats[1].id}`));
+  assert.match(threat, / · critical · real\n/);
+  const code = codeReport(data);
+  assert.ok(code.includes(`\`${a.file}\` line ${a.startLine} · real · `), code);
+  assert.ok(code.includes(`\`${b.file}\` lines ${b.startLine}-${b.startLine + 2} · real · `));
+  assert.ok(!code.includes(c.title));
+  assert.match(remediationPlan(data), /Status: to do · critical[\s\S]*Status: in progress · high/);
+  assert.match(textOn(sample('THREAT MODEL', { findings: data.findings }, '[')), /in progress · orders\.py/);
+
+  assert.deepEqual([counted(0, 'file'), counted(1, 'file'), counted(2, 'file'), counted(1, 'process', 'processes'), counted(3, 'process', 'processes')], ['0 files', '1 file', '2 files', '1 process', '3 processes']);
+});
+
+test('HELP starts with the tab you came from, and can be filtered', () => {
+  const from = (tab) => press(sample(tab), '?');
+  assert.match(textOn(from('TICKETS'), 90, 40), /HELP[\s\S]*│ TICKETS[\s\S]*next status[\s\S]*ON EVERY TAB/);
+  assert.match(textOn(from('GRAPHS'), 80, 40), /GRAPHS[\s\S]*how deep the tree goes[\s\S]*ON EVERY TAB/);
+  const some = typeIn(press(from('CHAT'), '/'), 'sarif');
+  assert.match(textOn(some), /SARIF/);
+  assert.doesNotMatch(textOn(some), /ON EVERY TAB/);
+  assert.match(textOn(typeIn(press(from('CHAT'), '/'), 'zzzz')), /No key matches the filter/);
+  // Two columns when there is room, and as far down as there is to go.
+  assert.match(textOn(from('CHAT'), 160, 40), /│ CHAT {20,}[A-Z]/);
+  assert.match(textOn(from('CHAT'), 80, 40), /│ CHAT +│/);
+  assert.ok(Number(textOn(from('CHAT'), 160, 40).match(/↓ (\d+) more/)[1]) < Number(textOn(from('CHAT'), 80, 40).match(/↓ (\d+) more/)[1]));
+  const end = press(from('CHAT'), 'end');
+  assert.match(textOn(end), /\/code @name[\s\S]*CWE/);
+  assert.doesNotMatch(textOn(end), /↓ \d+ more/);
+  // Each tab has its keys there.
+  for (const tab of TABS.slice(0, -1)) assert.match(textOn(from(tab), 130, 200), new RegExp(`│ ${tab} `), tab);
+});
+
+test('ARTIFACTS names its files in words, makes reports, and copies where one is', () => {
+  assert.equal(describeArtifact('code-report-20261231-090500.md').what, 'Code review report');
+  assert.match(describeArtifact('threat-report-20261231-090500-2.md').when, /\d{1,2} \w{3}.* \d\d:\d\d/);
+  assert.deepEqual(describeArtifact('notes.txt'), { what: 'notes.txt', when: '' });
+  const empty = sample('ARTIFACTS');
+  assert.match(textOn(empty), /MAKE[\s\S]*nothing yet[\s\S]*No reports yet/);
+  assert.deepEqual(clickOn(empty, 'findings as SARIF').pending, { type: 'press', key: 's' });
+  const made = press(empty, 't', 's');
+  assert.match(textOn(made), /ARTIFACTS {2}1 of 2[\s\S]*SARIF[\s\S]*Threat model report/);
+  assert.doesNotMatch(textOn(made), /No reports yet/);
+  // Until you choose one, the newest is shown. What you chose, or have begun to read, stays when a scan adds more.
+  const older = press(made, 'j');
+  assert.match(textOn(older), /▌Threat model report/);
+  const read = press({ ...made, art: { ...made.art, name: null } }, 'pagedown');
+  const names = made.data.artifacts.list();
+  const unread = { ...made, art: { ...made.art, name: null } };
+  made.data.artifacts.write('pentest-report', 'md', '# Pentest');
+  assert.match(textOn(unread), /▌Pentest report/);
+  assert.match(textOn(read), /▌Findings as SARIF/);
+  assert.match(textOn(older), /ARTIFACTS {2}3 of 3[\s\S]*▌Threat model report/);
+  assert.match(textOn(clickOn(older, 'Findings as SARIF')), /▌Findings as SARIF/);
+  assert.match(textOn(typeIn(press(older, '/'), 'sarif')), /▌Findings as SARIF/);
+  assert.match(textOn(typeIn(press(older, '/'), 'model')), /▌Threat model report/);
+  assert.deepEqual(press(older, 'y').pending, { type: 'copy', text: names[1] });
+  const copied = press(made, 'y');
+  assert.deepEqual(copied.pending, { type: 'copy', text: names[0] });
+  assert.match(bottom(copied), /✓ Copied /);
+  const there = sample('ARTIFACTS', { artifacts: { ...made.data.artifacts, path: (name) => `.harness/artifacts/${name}` } }, 'y');
+  assert.match(there.pending.text, /^\.harness\/artifacts\/pentest-report/);
+  // In a real project that is its path, and the newest file is the first.
+  const root = tmp();
+  const store = artifactStore(root, (kind, ext, n) => `${kind}-${n}.${ext}`);
+  for (const [i, kind] of ['a', 'b', 'c'].entries()) fs.utimesSync(path.join(root, '.harness', 'artifacts', store.write(kind, 'md', 'x')), 1000 + i, 1000 + i);
+  assert.deepEqual([store.list(), store.path('a-1.md')], [['c-1.md', 'b-1.md', 'a-1.md'], path.join('.harness', 'artifacts', 'a-1.md')]);
+});
+
+test('PENTEST says what comes first before there are scenarios', () => {
+  const fresh = sample('PENTEST', never);
+  assert.match(textOn(fresh), /No attack scenarios yet[\s\S]*Nothing is run or sent to any system[\s\S]*1 {2}SCAN[\s\S]*start here/);
+  for (const next of [press(fresh, 'r'), clickOn(fresh, 'Scan this project')]) assert.deepEqual([tabOf(next), next.pending], ['CHAT', { type: 'scan' }]);
+  const ready = sample('PENTEST');
+  assert.match(textOn(ready), /3 findings to use[\s\S]*your turn[\s\S]* r {2}Build the scenarios /);
+  assert.deepEqual(press(ready, 'r').pending, { type: 'redteam' });
+  const busy = { ...ready, redteam: { ...ready.redteam, busy: { doing: 'writing', since: Date.now() } } };
+  assert.match(textOn(busy), /building now[\s\S]*writing[\s\S]*Esc stops/);
+  assert.doesNotMatch(textOn(busy), / r {2}Build/);
+  assert.match(textOn({ ...fresh, scanning: 'scanning…' }), /scanning now/);
+  assert.doesNotMatch(textOn({ ...fresh, scanning: 'scanning…' }), /Scan this project/);
+  // The title keeps what it can say in full.
+  const plan = sample('PENTEST', { redteam: { at: '2026-12-31T10:00:00Z', scenarios: [chain(), chain({ severity: 'high', status: 'yes' }), chain({ severity: 'odd' })] } });
+  for (const cols of [40, 60, 80, 100, 130]) assert.doesNotMatch(render(plan, cols, 30)[5], /…/);
+  assert.match(textOn(plan), /3 SCENARIOS.*1 critical.*1 high.*1 low.*TESTED.*1\/3.*REPRODUCED 1/);
+});
+
+test('GRAPHS marks files with open findings, and has ways to look', () => {
+  const state = sample('GRAPHS');
+  assert.match(textOn(state), /▲ api\/invoices\.py/);
+  assert.match(textOn(state), /  api\/refunds\.py/);
+  assert.doesNotMatch(textOn(state), /▲ api\/refunds\.py/);
+  assert.match(bottom(state), /v view {2}d depth/);
+  const flows = clickOn(state, ' DATA FLOW ');
+  assert.match(textOn(flows), /GRAPH {2}data flow/);
+  assert.doesNotMatch(bottom(flows), /d depth/); // that is for the imports
+  assert.doesNotMatch(textOn(sample('GRAPHS', { findings: demo.findings.map((f) => ({ ...f, decision: 'false_positive' })) })), /▲ api/);
+  const other = sample('GRAPHS', { buildGraph: () => buildGraph([], () => []) });
+  assert.match(textOn(other), /this project has none/);
+  assert.match(bottom(other), /^│ r rebuild/);
+});
+
+test('SETTINGS shows what a choice does and every value it can have', () => {
+  const at = (key) => ({ ...sample('SETTINGS'), setting: SETTINGS.findIndex((s) => s.key === key) });
+  assert.match(textOn(at('spacing')), /LIST SPACING[\s\S]*more fit[\s\S]*● comfortable {2}usual[\s\S]*○ compact/);
+  assert.equal(clickOn(at('spacing'), '○ compact').settings.spacing, 'compact');
+  assert.equal(clickOn(at('spacing'), 'Bold text').settings.bold, false);
+  // Of a secret only the end is on the screen.
+  const secret = { ...at('apiKey'), settings: { ...DEFAULTS, apiKey: 'not-a-real-key-0000' } };
+  assert.match(textOn(secret), /Proxy key +••••0000/);
+  assert.doesNotMatch(textOn(secret), /not-a-real/);
+  for (const [cols, rows] of [[40, 14], [60, 20], [80, 24], [130, 40]]) for (const s of SETTINGS) assert.match(textOn(at(s.key), cols, rows), new RegExp(`▌ ${s.label}`), `${s.key} at ${cols}x${rows}`);
+  // Servers and skills say what they are for while there are none, and have their buttons beside them.
+  const servers = (list) => ({ ...sample('SETTINGS', {}, ']'), integrations: { servers: list, skills: [] } });
+  assert.match(textOn(servers([])), /Each call asks you before it runs[\s\S]*add MCP server/);
+  assert.match(textOn(clickOn(servers([]), '+ add MCP server')), /ADD AN MCP SERVER[\s\S]*Name/);
+  const some = servers([{ name: 'tracker', what: 'https://mcp.example.com/sse' }]);
+  assert.match(textOn(some), /tracker +t +test +x +remove/);
+  assert.deepEqual(clickOn(some, ' test ').pending, { type: 'press', key: 't' });
+  const many = servers(Array.from({ length: 20 }, (_, i) => ({ name: `server-${i}`, what: 'https://mcp.example.com/sse' })));
+  assert.match(textOn(press(many, 'end'), 80, 24), /▌ {2}\[ \+ add MCP server \]/);
+  assert.match(textOn(press(many, ...Array(12).fill('j')), 80, 24), /▌ server-12 +t +test/);
+});
+
+test('what a key did is said on the bottom line of every tab, and a failure is marked', () => {
+  const full = { ...memoryArtifacts(), write: () => { throw new Error('the disk is full'); } };
+  const graphs = (fields) => { const state = sample('GRAPHS', fields); render(state, 130, 40); return state; }; // drawing builds the graph
+  for (const [make, key, done] of [[(f) => sample('ARTIFACTS', f), 't', /^│ ✓ Saved threat-report-\S+\.md\./], [graphs, 'e', /^│ ✓ Saved graph-file-\S+\.mmd \(see ARTIFACTS\)\./], [graphs, 'w', /^│ ✓ Saved graph-repo-/]]) {
+    const saved = press(make(), key);
+    assert.match(bottom(saved), done);
+    assert.equal(textOn(saved, 130).split('Saved').length, 2, 'it is said once');
+    const failed = press(make({ artifacts: full }), key);
+    assert.match(bottom(failed), /^│ ✗ the disk is full/);
+  }
+  // THREAT MODEL: it cannot be done, or it was.
+  assert.match(bottom(press(sample('THREAT MODEL'), 'e')), /^│ ✗ Only threats, actors and assets can be typed in\./);
+  assert.match(bottom(press(sample('THREAT MODEL', {}, '['), 'p')), /^│ ✓ Sent the new code to your clipboard/);
+
+  // A form says what it has saved.
+  const open = press(sample('THREAT MODEL', {}, ']', ']'), 'e');
+  const { data, model } = formKey(open.data, open.tm, undefined, { name: 's', ctrl: true });
+  assert.match(bottom(noted(open, { ...open, data, tm: model }, 'tm')), /^│ ✓ Saved T1\./);
+  const ticket = press(sample('TICKETS', { findings: demo.findings.map((f) => ({ ...f, decision: 'accepted' })) }), 'e');
+  const kept = ticketFormKey(ticket.data, ticket.tickets, undefined, { name: 's', ctrl: true });
+  assert.match(bottom(noted(ticket, { ...ticket, data: kept.data, tickets: kept.view }, 'tickets')), /^│ ✓ Saved the ticket\./);
+
+  // What ended while you were elsewhere waits in the page, and is not said again by the next key.
+  const late = (note) => ({ ...sample('THREAT MODEL', {}, ']', ']'), tm: { ...sample('THREAT MODEL', {}, ']', ']').tm, note } });
+  assert.match(textOn(late('Reviewed T1: 2 findings.')), /Reviewed T1: 2 findings\./);
+  assert.ok(!press(late('Reviewed T1: 2 findings.'), 'right').flash);
+  const look = (note) => render(late(note), 130, 40, { color: true }).find((l) => l.includes('odel said')).split('odel said')[0].split('\x1b[').at(-1).split('m')[0];
+  assert.notEqual(look('Model said yes'), look('✗ Model said no'));
+});
+
+test('OVERVIEW says when the last scan was, and what it changed', () => {
+  const posture = (last) => render({ ...sample('OVERVIEW'), lastScan: () => last }, 160, 48).map((l) => l.slice(1, 38).replace(/[│ ]+$/, '').trim()).join(' ').replace(/\s+/g, ' ');
+  const at = new Date(2026, 11, 29, 9, 45).toISOString(); // your own time zone
+  assert.match(posture({ at, change: { added: 1, gone: 2, same: 6 } }), /finding\. Last scan 29 Dec 09:45: 1 new, 2 gone, 6 unchanged since the one before\. NEXT STEPS/);
+  assert.match(posture({ at }), /finding\. Last scan 29 Dec 09:45\. NEXT STEPS/);
+  // Nothing is said about a scan that is not known: the demo, a new project, or a memory file that was changed by hand.
+  for (const last of [null, undefined, {}, { at: 'soon' }]) assert.match(posture(last), /worst unfixed finding\. NEXT STEPS/);
+  // Then it takes no room either.
+  const rows = (last) => render({ ...sample('OVERVIEW'), lastScan: last && (() => last) }, 160, 48).findIndex((l) => l.includes('NEXT STEPS'));
+  assert.deepEqual([rows({ at: 'soon' }), rows({ at })], [rows(), rows() + 1]);
+  assert.match(textOn(sample('PENTEST', { redteam: { at, scenarios: [chain()] } })), /built 29 Dec 09:45 /);
+  assert.doesNotMatch(textOn(sample('PENTEST', { redteam: { at: 'soon', scenarios: [chain()] } })), /built|Invalid/);
+});
+
+test('the demo has a pentest plan, which cites the findings and entry points of the sample', () => {
+  for (const ref of demoPlan.scenarios.flatMap((s) => s.steps.flatMap((step) => step.refs))) {
+    const known = evidence({ ...demo, codeResults: {} }).find((e) => e.id === ref.id);
+    assert.deepEqual(ref, { id: known?.id, kind: known?.kind, label: known?.label, file: known?.file, line: known?.line });
+  }
+  const state = sample('PENTEST', { redteam: demoPlan });
+  assert.match(textOn(state), /3 SCENARIOS[\s\S]*TESTED .*1\/3[\s\S]*Invoice lookup/);
+  // It has the shape of a plan that the app would save.
+  assert.deepEqual(StoredModel.parse({ ...demo, redteam: demoPlan }).redteam.scenarios.map((s) => s.title), demoPlan.scenarios.map((s) => s.title));
+  // `o` goes from the plan to the code it speaks of.
+  const code = press(state, 'o');
+  assert.deepEqual([tabOf(code), code.code.open?.file ?? code.data.files[code.code.file]], ['SECURE CODE REVIEW', 'api/invoices.py']);
+});
+
+test('before the first scan, THREAT MODEL and OVERVIEW say what they are for', () => {
+  for (const [tab, title] of [['THREAT MODEL', 'No threat model yet'], ['OVERVIEW', 'Not assessed yet']]) {
+    const state = sample(tab, never);
+    assert.match(textOn(state), new RegExp(`${title}[\\s\\S]* r {2}Scan this project `));
+    for (const next of [press(state, 'r'), clickOn(state, 'Scan this project')]) assert.deepEqual(next.pending, { type: 'scan' });
+    const running = textOn({ ...state, scanning: 'scanning…' });
+    assert.match(running, /The scan is running[\s\S]*scanning now/);
+    assert.doesNotMatch(running, /Scan this project/);
+    assert.ok(!rescans(state));
+  }
+  const first = { ...sample('SECURE CODE REVIEW', never), local: true };
+  assert.match(textOn(first), /No findings yet[\s\S]* r {2}Scan this project [\s\S]*/);
+  assert.match(textOn({ ...first, scanning: 'scanning…' }), /No findings yet[\s\S]*scanning now/);
+  assert.doesNotMatch(textOn({ ...first, scanning: 'scanning…' }), /Scan this project/);
+  // A threat can be written by hand without a scan.
+  const form = press(sample('THREAT MODEL', never), 'n');
+  assert.match(textOn(form), /NEW THREAT/);
+  // Where there are results, "r" scans again. Not over an open finding, where it would close it.
+  assert.ok(rescans(sample('SECURE CODE REVIEW')) && !rescans(sample('SECURE CODE REVIEW', {}, 'return')) && !rescans(sample('TICKETS')));
+});
+
+test('results with odd severities are drawn, counted and reported', () => {
+  const findings = [{ ...demo.findings[0], severity: 'unheard of' }, { ...demo.findings[1], severity: undefined, evidence: undefined, fix: undefined }, demo.findings[2]];
+  for (const tab of TABS) for (const keys of [[], ['return'], ['j', 'return'], ['end', 'return'], ['end']]) assert.equal(render(sample(tab, { findings }, ...keys), 130, 40).length, 40, tab);
+  const state = sample('SECURE CODE REVIEW', { findings });
+  assert.match(chosenOn(state), /1\. MED/); // the worst that is known comes first, any other counts as low
+  assert.match(render(state, 130, 40)[1], /1 MED {2}2 LOW/);
+  const report = codeReport(state.data);
+  assert.match(report, /### LOW: /);
+  assert.doesNotMatch(report, /undefined/);
+  assert.deepEqual(JSON.parse(sarif(state.data)).runs[0].results.map((r) => r.level), ['warning', 'note', 'note']);
+});
+
+test('a numbered list scrolls only as far as it must, and says what is out of sight', () => {
+  const list = (at, top, fields = {}) => numbered({ count: 30, at, top, w: 30, rows: 11, row: (i) => ({ title: `Item ${i}${i % 2 ? ' with a title of two lines here' : ''}`, tag: ['HIGH', 'high'], sub: [['short', ''], [' and another part that is long', 'dim']] }), ...fields });
+  const text = ({ lines }) => lines.map((l) => l.map(([t]) => t).join('').trimEnd());
+  const first = list(0, 0);
+  assert.deepEqual([first.lines.above, first.lines.below], [0, 27], 'the fourth has only its first line on the screen');
+  assert.deepEqual(text(first).slice(0, 3), ['▌ 1. HIGH Item 0', '▌    short', '']);
+  assert.equal(text(first).join('\n').includes('another part'), false, 'what does not fit is left out whole');
+  assert.deepEqual([first.top, list(1, 0).top, list(20, 0).lines.above > 0, list(20, 25).top], [0, 0, true, 20]);
+  for (let at = 0; at < 30; at++) for (const compact of [false, true]) {
+    const { lines } = list(at, 7, { compact });
+    assert.ok(text({ lines }).some((l) => l.startsWith(`▌${String(at + 1).padStart(2)}. `)), `${at}`);
+    assert.ok(lines.length <= 11);
+  }
+});
+
+test('wide letters and signs are measured as the terminal draws them', () => {
+  assert.deepEqual(['⚡', '✅', '漢', '✓', '◆', '▶', '☐', '…', 'é'].map(width), [2, 2, 2, 1, 1, 1, 1, 1, 1]);
+  // A part cut out of a line has its length, with a space for half of a wide letter.
+  const line = [['a漢', 'bold'], ['字b⚡', 'dim'], ['cd', '']];
+  for (let from = 0; from < 10; from++) for (let to = from + 1; to <= 10; to++) assert.equal(size(crop(line, from, to)), to - from, `${from} to ${to}`);
+  assert.equal(crop(line, 2, 6).map(([t]) => t).join(''), ' 字b');
+});
+
+test('no screen cuts a button or a line, whatever its size', () => {
+  const long = 'A very long title of a finding that goes on ⚡ 漢字 and on until it has run out of room on any screen';
+  const wild = { findings: demo.findings.flatMap((f) => [f, { ...f, title: long, severity: 'odd', decision: 'accepted', fixStatus: 'doing' }]), threats: demo.threats.flatMap((t, i) => [t, { ...t, id: `X${i}`, title: long, files: [], decision: 'accepted' }]), redteam: { scenarios: [chain(), chain({ title: long, status: 'yes' })] } };
+  const states = [never, {}, wild].flatMap((fields) => TABS.flatMap((tab) => [[], ['return'], ['j', 'end'], ['/']].map((keys) => [`${tab} ${keys}`, () => sample(tab, fields, ...keys)])));
+  states.push(...[[']'], [']', ']'], [']', ']', 'e'], ['['], ['z']].map((keys) => [`THREAT MODEL ${keys}`, () => sample('THREAT MODEL', wild, ...keys)]), ...[['e'], ['w']].map((keys) => [`TICKETS ${keys}`, () => sample('TICKETS', wild, ...keys)]), ['GRAPHS v', () => sample('GRAPHS', wild, 'v')], ['ARTIFACTS made', () => sample('ARTIFACTS', wild, 't', 's')],
+    ...[[], ['x'], ['t'], ['n']].map((keys) => [`SETTINGS servers ${keys}`, () => press({ ...sample('SETTINGS', {}, ']'), integrations: { servers: [{ name: 'a-tool-server-with-a-long-name', what: long }], skills: [] } }, ...keys)]),
+    ...SETTINGS.map((s, setting) => [`SETTINGS ${s.key}`, () => ({ ...sample('SETTINGS'), setting })]));
+  for (const [name, make] of states) for (const [cols, rows] of [[40, 14], [52, 17], [80, 24], [99, 28], [100, 30], [130, 40], [200, 55]]) {
+    const at = `${name} at ${cols}x${rows}`;
+    const lines = frame(make(), cols, rows);
+    assert.equal(lines.length, rows, at);
+    for (const line of lines) {
+      const text = line.map(([t]) => t).join('');
+      assert.equal(width(text), cols, `${at}: ${text}`);
+      assert.doesNotMatch(text, /undefined|NaN|\[object/, at);
+      for (const [t, look] of line) if (['bar', 'pill'].includes(look) && t.startsWith(' ')) assert.ok(!t.endsWith('…'), `${at}: ${text}`);
+    }
+  }
+});
+
+test('the other tabs stay quick too with many results', () => {
+  const findings = Array.from({ length: 1500 }, (_, i) => ({ ...demo.findings[i % 3], title: `Finding ${i}`, file: `src/f${i % 400}.py`, decision: i % 2 ? 'accepted' : null }));
+  const threats = Array.from({ length: 300 }, (_, i) => ({ ...demo.threats[i % 4], id: `T${i}`, title: `Threat ${i}`, decision: i % 2 ? 'accepted' : null }));
+  const files = Array.from({ length: 2000 }, (_, i) => `src/f${i}.py`);
+  const large = (tab) => sample(tab, { findings, threats, files, readFile: () => ['x = 1'] });
+  for (const [name, state] of [['TICKETS', large('TICKETS')], ['OVERVIEW', large('OVERVIEW')], ['filter', typeIn(press(large('SECURE CODE REVIEW'), '/'), 'is:open 1')], ['search', typeIn(openFinder(large('CHAT')), 'finding 1')]]) {
+    render(state, 130, 40);
+    const times = Array.from({ length: 5 }, () => { const t = performance.now(); render({ ...state }, 130, 40); return performance.now() - t; }).sort((a, b) => a - b);
+    assert.ok(times[1] < 50, `${name} takes ${times[1].toFixed(0)} ms`);
+  }
 });

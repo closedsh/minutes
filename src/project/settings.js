@@ -4,20 +4,21 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+// `group` names the settings from that one on.
 export const SETTINGS = [
-  { key: 'model', label: 'Model', values: ['claude-opus-5-6', 'claude-sonnet-5-6', 'claude-haiku-5-5', 'claude-fable-5-2'], help: 'Used with a proxy when Proxy model name is empty. Not used by the local model.' },
+  { group: 'MODEL', key: 'model', label: 'Model', values: ['claude-opus-5-6', 'claude-sonnet-5-6', 'claude-haiku-5-5', 'claude-fable-5-2'], help: 'Used with a proxy when Proxy model name is empty. Not used by the local model.' },
   { key: 'customModel', label: 'Proxy model name', type: 'text', help: 'Press Enter to choose from the models your proxy lists, or to type a name. For AWS Bedrock the list is asked of bedrock-mantle in the same region, with your key. If empty, Model above is used.' },
   { key: 'apiUrl', label: 'Proxy URL', type: 'text', help: 'Empty means the local model. Otherwise a LiteLLM proxy, or AWS Bedrock such as https://bedrock-runtime.<region>.amazonaws.com/openai/v1. Your code and the key below are sent there.' },
   { key: 'apiKey', label: 'Proxy key', type: 'secret', help: 'Only a key typed here is sent. Saved as plain text, readable only by you.' },
   { key: 'test', label: 'Test connection', type: 'action', persist: false, help: 'Press Enter to send one short question to the proxy, or to the local model if no URL is set.' },
   { key: 'effort', label: 'Thinking effort', values: ['low', 'medium', 'high', 'xhigh'], help: 'Higher thinks longer and uses more tokens.' },
-  { key: 'steps', label: 'Steps per reply', values: [10, 25, 50], help: 'How many rounds of file reading one chat reply, or one subagent, may take.' },
+  { group: 'CHAT', key: 'steps', label: 'Steps per reply', values: [10, 25, 50], help: 'How many rounds of file reading one chat reply, or one subagent, may take.' },
   { key: 'subagents', label: 'Subagents', values: [true, false], help: 'Lets chat hand separate tasks to helpers that run side by side. Each one uses its own tokens.' },
-  { key: 'agents', label: 'Scan agents', values: ['auto', 1, 2, 4, 8], help: 'How many agents each part of a scan uses. Threats, AI review and CodeQL run side by side, with up to twice this many questions at once. auto is 4 with a proxy and 1 for the local model.' },
+  { key: 'session', label: 'Session name', type: 'text', persist: false, help: 'Shown at the bottom. Lasts until you quit. /rename in Chat does the same.' },
+  { group: 'SCAN', key: 'agents', label: 'Scan agents', values: ['auto', 1, 2, 4, 8], help: 'How many agents each part of a scan uses. Threats, AI review and CodeQL run side by side, with up to twice this many questions at once. auto is 4 with a proxy and 1 for the local model.' },
   { key: 'swarm', label: 'Agent swarm', values: [true, false], help: 'After a scan, hunters for each kind of bug go over the code, what they raise is merged and validated, and the attack chains are built. Has no token limit, so it can use a lot on a large project; turn it off here if you want to stay on a budget.' },
   { key: 'codeql', label: 'CodeQL', values: [true, false], help: 'Builds a CodeQL database and runs its security queries in a scan. GitHub’s licence limits this on code that is not open source.' },
-  { key: 'session', label: 'Session name', type: 'text', persist: false, help: 'Shown at the bottom. Lasts until you quit. /rename in Chat does the same.' },
-  { key: 'bold', label: 'Bold text', values: [true, false], help: 'Off draws everything in the normal weight. The font and its size are set in your terminal.' },
+  { group: 'LOOK', key: 'bold', label: 'Bold text', values: [true, false], help: 'Off draws everything in the normal weight. The font and its size are set in your terminal.' },
   { key: 'highlight', label: 'Selection style', values: ['filled', 'underline', 'reverse'], help: 'How the chosen tab, row or button is marked.' },
   { key: 'accent', label: 'Highlight colour', values: ['teal', 'blue', 'purple', 'green', 'orange'], help: 'The colour of selections and key names.' },
   { key: 'spacing', label: 'List spacing', values: ['comfortable', 'compact'], help: 'compact removes the blank lines between threats and findings, so more fit. The font and its size are set in your terminal.' },

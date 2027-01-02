@@ -1,10 +1,10 @@
 // Draws every screen of the app with made-up sample data, as ANSI text, for screenshots.py to turn into PNGs.
-import { initialState, update, render, CHAT, TICKETS, CODE, THREATS, GRAPHS, ARTIFACTS, OVERVIEW, PREFS, HELP } from '../src/ui/view.js';
+import { initialState, update, render, openFinder, finderKey, CHAT, TICKETS, CODE, THREATS, GRAPHS, ARTIFACTS, OVERVIEW, PREFS, REDTEAM, HELP } from '../src/ui/view.js';
 import { openChat, showChat } from '../src/ui/chat-tabs.js';
-import { demo, demoFiles } from '../src/ui/demo.js';
+import { demo, demoFiles, demoPlan } from '../src/ui/demo.js';
 import { threatReport, codeReport, dfdReport, sarif, remediationPlan } from '../src/ui/artifacts.js';
 import { statement } from '../src/scan/statement.js';
-import { dfdMermaid, flowLine } from '../src/scan/dfd.js';
+import { flowLine } from '../src/scan/dfd.js';
 import { buildGraph } from '../src/analysis/graph.js';
 import { readGraph } from '../src/analysis/knowledge.js';
 import { hashOf } from '../src/shared/hash.js';
@@ -79,25 +79,24 @@ const data = {
   boundaries: ['internet > API', 'API > order database', 'API > payment provider'],
   reviewed: Object.fromEntries(threats.map((t) => [t.id, 'Written from the data flow diagram.'])),
   buildGraph: () => buildGraph(names, readFile),
-  artifacts: { list: () => [...reports.keys()], read: (n) => reports.get(n), write: (kind, ext, text) => { const n = `${kind}-20261229-1.${ext}`; reports.set(n, text); return n; } },
+  artifacts: { list: () => [...reports.keys()].reverse(), read: (n) => reports.get(n), write: (kind, ext, text) => { const n = `${kind}-20261229-0945${10 + reports.size}.${ext}`; reports.set(n, text); return n; } },
 };
 for (const [kind, ext, build] of [['threat-report', 'md', threatReport], ['code-report', 'md', codeReport], ['dfd', 'md', dfdReport], ['remediation-plan', 'md', remediationPlan], ['findings', 'sarif', sarif]]) data.artifacts.write(kind, ext, build(data));
-data.artifacts.write('dfd', 'mmd', dfdMermaid(dfd));
 
 function start(tab, change = {}) {
   let state = initialState(data);
   state = { ...state, local: true, model: 'example-model via proxy', usage: { context: 6400, window: 0, tokens: 184_000 },
     settings: { ...DEFAULTS, apiUrl: 'https://llm-proxy.example.com/v1', customModel: 'example-model', apiKey: 'made-up-key-0000', session: 'payments-review' } };
-  state.chat.log.push({ kind: 'note', text: 'Type /scan to scan this folder.' });
-  return { ...(tab ? update(state, String(tab + 1)) : state), ...change };
+  state.chat.log.push({ kind: 'note', text: 'The results are from your last scan. /scan looks again.' });
+  return { ...(tab ? update(state, String((tab + 1) % 10)) : state), ...change };
 }
 const press = (state, ...keys) => keys.reduce((s, k) => update(s, k), state);
 const section = (n) => press(start(THREATS), ...Array(n).fill(']'));
 
 const talk = start(CHAT);
 talk.chat.log.push(
-  { kind: 'note', text: 'Context loaded: README.md, requirements.txt; 2 earlier decision(s).' },
-  { kind: 'note', text: 'Data flow diagram: 3 external, 5 process(es), 1 store(s), 8 flow(s).' },
+  { kind: 'note', text: 'Context loaded: README.md, requirements.txt; 2 earlier decisions.' },
+  { kind: 'note', text: 'Data flow diagram: 3 external, 5 processes, 1 store, 8 flows.' },
   { kind: 'note', text: 'Scan finished. CodeQL alerts: 2. AI review: 3 raised; validation confirmed 1, left 0 unproven, rejected 2. Threats: 4.' },
   { kind: 'user', text: 'which finding should I fix first?' },
   { kind: 'assistant', text: 'Fix the missing ownership check in api/invoices.py first.\n\n- Any signed-in user can read any invoice by changing the ID.\n- The fix is one line:\n\n```\nif inv is None or inv.owner_id != user.id:\n    raise HTTPException(404)\n```\n\nThen bind the SQL parameters in api/orders.py.' },
@@ -134,6 +133,9 @@ function ticketsScreen() {
   const threats = state.data.threats.map((t, i) => (i < 2 ? { ...t, decision: 'accepted' } : t));
   return { ...state, data: { ...state.data, findings, threats } };
 }
+const SCANNED = '2026-12-29T09:45:10.000Z';
+const typed = (state, text) => [...text].reduce((s, ch) => finderKey(s, ch, { name: ch }), state);
+
 const screens = {
   '01-welcome': start(CHAT),
   '02-chat': chats(),
@@ -150,11 +152,14 @@ const screens = {
   '11-graph-calls': graphs,
   '12-graph-imports': press(graphs, 'v'),
   '13-graph-data-flow': press(graphs, 'v', 'v'),
-  '14-artifacts': start(ARTIFACTS),
-  '15-overview': start(OVERVIEW),
+  '14-artifacts': press(start(ARTIFACTS), 'j', 'j', 'j'),
+  '15-overview': start(OVERVIEW, { lastScan: () => ({ at: SCANNED, change: { added: 1, gone: 2, same: 6 } }) }),
   '16-settings': start(PREFS, { setting: 1 }),
   '17-help': start(HELP),
   '21-tickets': ticketsScreen(),
-  '20-mcp-servers': start(PREFS, { pref: { section: 1, row: 0, form: null, confirm: null, note: null, status: { files: { ok: true, text: '✓ 3 tool(s): read_file, list_directory, search_files' } } }, integrations: { servers: [{ name: 'files', what: 'npx -y @modelcontextprotocol/server-filesystem ./docs' }, { name: 'tickets', what: 'https://mcp.example.com/mcp' }], skills: [{ name: 'pci-check', description: 'Check how card data is handled.' }] } }),
+  '22-pentest': start(REDTEAM, { data: { ...data, redteam: { ...demoPlan, at: SCANNED } } }),
+  '23-search': typed(openFinder(start(CODE)), 'invoice'),
+  '24-first-ticket': start(TICKETS),
+  '20-mcp-servers': start(PREFS, { pref: { section: 1, row: 0, form: null, confirm: null, note: null, status: { files: { ok: true, text: '✓ 3 tools: read_file, list_directory, search_files' } } }, integrations: { servers: [{ name: 'files', what: 'npx -y @modelcontextprotocol/server-filesystem ./docs' }, { name: 'tickets', what: 'https://mcp.example.com/mcp' }], skills: [{ name: 'pci-check', description: 'Check how card data is handled.' }] } }),
 };
 process.stdout.write(JSON.stringify({ cols: COLS, rows: ROWS, screens: Object.fromEntries(Object.entries(screens).map(([name, state]) => [name, render(state, COLS, ROWS, { color: true })])) }));

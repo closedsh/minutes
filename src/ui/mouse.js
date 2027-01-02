@@ -7,7 +7,7 @@ export function createMouse() {
   let report = null;
   let from = null; // where the left button went down
   let dragged = false;
-  // Returns null for an ordinary key, otherwise {}, { press }, { wheel }, { click }, or { select, done } while dragging.
+  // Returns null for an ordinary key, otherwise {}, { press }, { wheel, x, y }, { click }, or { select, done } while dragging.
   // A click counts when the button is let go without having moved, so dragging never presses anything.
   return (str, key) => {
     if (key?.sequence === '\x1b[<') {
@@ -23,7 +23,7 @@ export function createMouse() {
     const [button, x, y] = report.split(';').map(Number);
     report = null;
     if (ch !== 'M' && ch !== 'm') return null;
-    if (button === 64 || button === 65) return { wheel: button === 64 ? 'up' : 'down' };
+    if (button === 64 || button === 65) return { wheel: button === 64 ? 'up' : 'down', x, y };
     if (ch === 'M' && button === 0) {
       from = { x, y };
       dragged = false;

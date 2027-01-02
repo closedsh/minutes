@@ -82,6 +82,18 @@ Drawn by the app from made-up sample data. To remake them: `uv run --with pillow
 
 ![21-tickets](21-tickets.png)
 
+## Pentest
+
+![22-pentest](22-pentest.png)
+
+## Search
+
+![23-search](23-search.png)
+
+## First ticket
+
+![24-first-ticket](24-first-ticket.png)
+
 ## Mcp servers
 
 ![20-mcp-servers](20-mcp-servers.png)

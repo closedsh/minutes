@@ -1,5 +1,6 @@
 // The THREAT MODEL tab: six linked sections over one set of data. No terminal access here.
-import { fit, wrap, clean, width } from './text.js';
+import { fit, wrap, clean, cut, width } from './text.js';
+import { SPIN, SEVERITIES, STATUS, bySeverity, severe, short, stage, waits, decisions, noteLook, linesOf, step, counted, remember, passes, tail, button, buttons, part, numbered } from './parts.js';
 import { STRIDE } from '../project/schema.js';
 import { elements, flowsOf, mark, wholeDiagram, aroundElement, ZOOMS } from './dfd-view.js';
 
@@ -13,27 +14,20 @@ const WHOLE = { id: 'all', kind: 'all', name: 'Whole diagram', files: [] };
 const diagramItems = (data) => (data.dfd ? [WHOLE, ...elements(data.dfd)] : []);
 const flowsFor = (data, item) => (item.kind === 'all' ? data.dfd.flows : flowsOf(data.dfd, item.name));
 const POINTS = { entry: 'entries', exit: 'exits' };
-const SEVERITIES = ['critical', 'high', 'medium', 'low'];
-const SHORT = { critical: 'CRIT', high: 'HIGH', medium: 'MED', low: 'LOW' };
-const FIX = { todo: ['to do', 'amber'], doing: ['doing', 'blue'], done: ['done', 'green'], accepted: ['risk kept', 'dim'] };
-const SPIN = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏';
+// What an empty section says. A scan fills them, and threats, actors and assets can be written by hand too.
+const NONE = ['No diagram yet.', 'No components yet.', 'No threats yet.', 'No entry points yet.', 'No exit points yet.', 'No actors yet.', 'No assets yet.', 'Nothing to fix yet.'];
 
-export const newModel = () => ({ section: 0, pos: [0, 0, 0, 0, 0, 0, 0, 0], kind: 0, column: 0, finding: 0, link: 0, scroll: 0, history: [], note: '', busy: null, form: null, zoom: 0, pan: 0, wide: false });
+// `find` is the filter of the list, and `stay` an item you have just decided on, which stays in the list until you
+// move on.
+export const newModel = () => ({ section: 0, pos: [0, 0, 0, 0, 0, 0, 0, 0], kind: 0, column: 0, finding: 0, link: 0, scroll: 0, history: [], note: '', busy: null, form: null, zoom: 0, pan: 0, wide: false, find: '', stay: null });
 
-const bySeverity = (a, b) => SEVERITIES.indexOf(a.severity) - SEVERITIES.indexOf(b.severity);
-
-// Screens ask for the findings many times in one draw, so the list is made once. The data is never
-// changed in place: a new list or result object means it has to be made again.
-const made = new WeakMap();
-function listed(data) {
-  const last = made.get(data.threats);
-  if (last && last.findings === data.findings && last.codeResults === data.codeResults) return last;
+// Screens ask for the findings many times in one draw, so the list is made once.
+const listed = remember(['threats', 'findings', 'codeResults'], (data) => {
   const all = collect(data);
-  const next = { findings: data.findings, codeResults: data.codeResults, all, byId: new Map() };
-  for (const f of all) if (!next.byId.has(idOf(f))) next.byId.set(idOf(f), f);
-  made.set(data.threats, next);
-  return next;
-}
+  const byId = new Map();
+  for (const f of all) if (!byId.has(idOf(f))) byId.set(idOf(f), f);
+  return { all, byId, threats: new Map(data.threats.map((t) => [t.id, t])) };
+});
 const everyFinding = (data) => listed(data).all;
 
 // Code findings live on SECURE CODE REVIEW. A threat only points to those in the files it names.
@@ -61,17 +55,34 @@ export function items(data, section, kind = 0) {
   if (type === 'actor') return (data.actors ?? []).map((a) => a.id);
   if (type === 'asset') return (data.assets ?? []).map((a) => a.id);
   if (type === 'dfd') return diagramItems(data).map((e) => e.id);
-  const order = Object.keys(FIX);
+  const order = Object.keys(STATUS);
   return live(data).sort((a, b) => order.indexOf(fixStatus(a)) - order.indexOf(fixStatus(b)) || bySeverity(a, b)).map(idOf);
 }
 
+// Is there anything in the model at all?
+export const noModel = (data) => !data.threats.length && !data.dfd && !['components', 'entries', 'exits', 'actors', 'assets'].some((key) => data[key]?.length) && !live(data).length;
+
+// What the filter looks through for an item, and what it is.
+function wordsOf(data, type, id) {
+  const x = find(data, { type, id });
+  if (type === 'threat') return [`${x.severity} ${x.title} ${x.stride} ${x.id} ${x.files.join(' ')}`, [severe(x.severity), stage(x)[0], x.check?.verdict, x.stride?.toLowerCase(), `likelihood-${x.likelihood}`, `impact-${x.impact}`]];
+  if (type === 'fix') return [`${x.severity} ${patchOf(x).title} ${x.title} ${x.file}`, [severe(x.severity), stage(x)[0], fixStatus(x), STATUS[fixStatus(x)][0]]];
+  return [[x.name, x.id, x.kind, x.file, x.category, x.technology, x.goal, x.sensitivity].filter(Boolean).join(' '), [x.state, x.kind]];
+}
+// The ids on the screen: those of the section that pass the filter. The whole diagram always stays.
+const filtered = remember(['threats', 'findings', 'codeResults', 'components', 'entries', 'exits', 'actors', 'assets', 'dfd'], (data, section, kind, typed, stay) => {
+  const ids = items(data, section, kind);
+  return typed ? ids.filter((id) => id === stay || (!section && id === WHOLE.id) || passes(typed, ...wordsOf(data, TYPES[section], id))) : ids;
+});
+const shownItems = (data, m) => filtered(data, m.section, m.kind, m.find, m.stay);
+
 export function selected(data, m) {
-  const ids = items(data, m.section, m.kind);
+  const ids = shownItems(data, m);
   const id = ids[Math.min(m.pos[m.section], ids.length - 1)];
   return id === undefined ? null : { type: TYPES[m.section], id };
 }
 
-const find = (data, { type, id }) => (type === 'threat' ? data.threats.find((t) => t.id === id)
+const find = (data, { type, id }) => (type === 'threat' ? listed(data).threats.get(id)
   : POINTS[type] ? data[POINTS[type]]?.find((p) => p.id === id)
   : type === 'component' ? data.components?.find((c) => c.id === id)
   : type === 'actor' ? data.actors?.find((a) => a.id === id)
@@ -106,13 +117,14 @@ export function related(data, ref) {
     : POINTS[ref.type] ? t.files.includes(item.file)
     : ref.type === 'component' ? t.files.some((f) => item.files.includes(f))
     // A threat names the flow it uses, and a process also owns the threats to its files.
-    : ref.type === 'dfd' ? flowsFor(data, item).some((f) => t.flow?.startsWith(`${f.id}:`)) || t.files.some((f) => item.files.includes(f))
+    : ref.type === 'dfd' ? item.kind === 'all' || flowsFor(data, item).some((f) => t.flow?.startsWith(`${f.id}:`)) || t.files.some((f) => item.files.includes(f))
     : item.threats.includes(t.id)));
+  const near = new Set(threats.map((t) => t.id));
   const findings = !item ? [] : isFinding ? [item]
     : ref.type === 'threat' ? findingsIn(data, ref.id)
     : POINTS[ref.type] ? everyFinding(data).filter((f) => f.file === item.file)
     : ref.type === 'component' ? everyFinding(data).filter((f) => item.files.includes(f.file))
-    : everyFinding(data).filter((f) => threats.some((t) => f.threats.includes(t.id)));
+    : everyFinding(data).filter((f) => f.threats.some((id) => near.has(id)));
   const ids = (type, list) => [...new Set(list)].map((id) => ({ type, id })).filter((r) => find(data, r));
   // Entry and exit points belong to the threats that name their file.
   const files = new Set(threats.flatMap((t) => t.files));
@@ -135,7 +147,7 @@ function label(data, ref) {
   if (ref.type === 'dfd') return [item.name, 'teal'];
   if (ref.type === 'component' || ref.type === 'actor' || ref.type === 'asset' || POINTS[ref.type]) return [item.name, 'teal'];
   if (ref.type === 'finding') return [item.title, item.decision ? 'dim' : item.severity];
-  return [patchOf(item).title, FIX[fixStatus(item)][1]];
+  return [patchOf(item).title, STATUS[fixStatus(item)][1]];
 }
 
 // The links shown on the right: every other kind of thing connected to the selection.
@@ -160,7 +172,7 @@ export function follow(data, m, target) {
   if (at < 0) return m;
   const pos = [...m.pos];
   pos[section] = at;
-  return { ...m, section, pos, kind: 0, column: 0, link: 0, scroll: 0, note: '', history: [...m.history, { section: m.section, pos: m.pos, finding: m.finding }].slice(-50) };
+  return { ...m, section, pos, kind: 0, column: 0, link: 0, scroll: 0, note: '', find: '', stay: null, history: [...m.history, { section: m.section, pos: m.pos, finding: m.finding }].slice(-50) };
 }
 
 export const zoomBy = (m, by) => ({ ...m, zoom: Math.max(-1, Math.min(ZOOMS.length - 2, m.zoom + by)), pan: 0, scroll: 0 });
@@ -169,7 +181,7 @@ export const panBy = (m, by) => ({ ...m, pan: Math.max(0, m.pan + by * 12) });
 export const toggleWide = (m) => ({ ...m, wide: !m.wide, column: m.wide ? 0 : 1 });
 export const isWide = (m) => m.wide && m.section === TYPES.indexOf('dfd') && !m.form;
 
-export const setSection = (m, n) => ({ ...m, wide: false, section: (n + SECTIONS.length) % SECTIONS.length, column: 0, finding: 0, link: 0, scroll: 0, note: '' });
+export const setSection = (m, n) => ({ ...m, wide: false, section: (n + SECTIONS.length) % SECTIONS.length, column: 0, finding: 0, link: 0, scroll: 0, note: '', find: '', stay: null, form: null });
 
 export const setKind = (m, kind) => {
   const pos = [...m.pos];
@@ -177,10 +189,23 @@ export const setKind = (m, kind) => {
   return { ...m, kind: (kind + KINDS.length) % KINDS.length, pos, column: 0, finding: 0, link: 0, scroll: 0 };
 };
 
+const placed = (m, at) => ({ ...m, pos: m.pos.with(m.section, Math.max(0, at)) });
+
 export function setPos(data, m, n) {
-  const pos = [...m.pos];
-  pos[m.section] = Math.max(0, Math.min(items(data, m.section, m.kind).length - 1, n));
-  return { ...m, pos, finding: 0, link: 0, scroll: 0, note: '' };
+  const ids = shownItems(data, m);
+  const id = ids[Math.max(0, Math.min(ids.length - 1, n))];
+  // Moving on lets go of what had only stayed in the list, which can shift the others.
+  const next = { ...m, stay: id === m.stay ? m.stay : null, finding: 0, link: 0, scroll: 0, note: '' };
+  return placed(next, shownItems(data, next).indexOf(id));
+}
+
+// The filter. What you are on stays chosen if it is still in the list.
+export function findModel(data, m, typed) {
+  const id = selected(data, m)?.id;
+  const next = { ...m, find: typed, stay: null };
+  const ids = shownItems(data, next);
+  const at = typed && id === WHOLE.id && ids.length > 1 ? 1 : ids.indexOf(id);
+  return placed(at < 0 ? { ...next, finding: 0, link: 0, scroll: 0 } : next, at);
 }
 
 // Writes a change back to whichever review produced the finding.
@@ -202,7 +227,7 @@ const LISTS = ['actors', 'assets', 'files'];
 function openForm(data, m, isNew) {
   const type = TYPES[m.section];
   const ref = selected(data, m);
-  if (!FORMS[type] || (!isNew && (!ref))) return { ...m, note: 'Only threats, actors and assets can be typed in.' };
+  if (!FORMS[type] || (!isNew && (!ref))) return { ...m, note: '✗ Only threats, actors and assets can be typed in.' };
   const item = isNew ? { severity: 'medium', stride: 'Tampering', likelihood: 2, impact: 2 } : find(data, ref);
   const fields = FORMS[type][2].map((key) => ({ key, value: LISTS.includes(key) ? (item[key] ?? []).join(', ') : String(item[key] ?? '') }));
   return { ...m, column: 1, note: '', form: { type, id: isNew ? null : ref.id, fields, at: 0, error: '', pasting: false } };
@@ -247,9 +272,8 @@ function saveForm(data, m) {
   }
   const blank = form.type === 'threat' ? { preconditions: [] } : {};
   const next = { ...data, [list]: form.id ? all.map((x) => (x.id === id ? { ...x, ...values } : x)) : [...all, { id, ...blank, ...values }] };
-  const pos = [...m.pos];
-  pos[m.section] = items(next, m.section).indexOf(id);
-  return { data: next, model: { ...m, form: null, pos, column: 0, note: `Saved ${id}.` } };
+  const model = { ...m, form: null, column: 0, note: `Saved ${id}.`, find: '', stay: null };
+  return { data: next, model: placed(model, shownItems(next, model).indexOf(id)) };
 }
 
 export function formKey(data, m, ch, key) {
@@ -275,7 +299,7 @@ export function formKey(data, m, ch, key) {
 
 // Returns { data, model } and, when the app must do something, an action.
 export function modelKey(data, m, key) {
-  const delta = key === 'up' || key === 'k' ? -1 : key === 'down' || key === 'j' ? 1 : 0;
+  const delta = step(key);
   const to = (model) => ({ data, model });
   const ref = selected(data, m);
   const item = ref && find(data, ref);
@@ -290,7 +314,7 @@ export function modelKey(data, m, key) {
   }
   if (key === 'tab' || key === 'right') return to({ ...m, column: (m.column + 1) % 3 });
   if (key === 'left') return to({ ...m, column: (m.column + 2) % 3 });
-  if (delta && m.column === 0) return to(setPos(data, m, m.pos[m.section] + delta));
+  if (delta && m.column === 0) return to(setPos(data, m, Math.min(m.pos[m.section], shownItems(data, m).length - 1) + delta));
   if (delta && m.column === 1) return to({ ...m, scroll: Math.max(0, m.scroll + delta) });
   if (key === 'pageup' || key === 'pagedown') return to({ ...m, scroll: m.scroll + (key === 'pageup' ? -8 : 8) });
   if (delta) return to({ ...m, link: Math.max(0, Math.min(links(data, m).length - 1, m.link + delta)) });
@@ -307,27 +331,26 @@ export function modelKey(data, m, key) {
   if (key === 'o') {
     const chosen = findingFor(data, m);
     const code = links(data, m).find((l) => l.type === 'code' && (!chosen || l.id === chosen.file));
-    if (!code) return to({ ...m, note: 'No code is linked to this.' });
+    if (!code) return to({ ...m, note: '✗ No code is linked to this.' });
     return { data, model: m, action: { type: 'open', file: code.id, title: chosen?.title ?? code.title } };
   }
   if (key === 'x') return { data, model: m, action: { type: 'export' } };
   // A threat marked as real becomes a ticket.
   if (ref?.type === 'threat' && ['a', 'f', 'u'].includes(key)) {
     const decision = { a: 'accepted', f: 'false_positive', u: null }[key];
-    return { data: { ...data, threats: data.threats.map((t) => (t.id === ref.id ? { ...t, decision } : t)) }, model: m };
+    return { data: { ...data, threats: data.threats.map((t) => (t.id === ref.id ? { ...t, decision } : t)) }, model: { ...m, stay: ref.id } };
   }
   const finding = findingFor(data, m);
   if (!finding) return to(m);
   if (['a', 'f', 'u'].includes(key) && (m.section === THREAT_SECTION || m.section === FIX_SECTION)) {
-    return { data: update(data, finding, { decision: { a: 'accepted', f: 'false_positive', u: null }[key] }), model: m };
+    return { data: update(data, finding, { decision: { a: 'accepted', f: 'false_positive', u: null }[key] }), model: { ...m, stay: ref.id } };
   }
   if (key === 's' && ref.type === 'fix') {
-    const order = Object.keys(FIX);
+    const order = Object.keys(STATUS);
     const next = update(data, item, { fixStatus: order[(order.indexOf(fixStatus(item)) + 1) % order.length], confirmed: false, reopened: false });
     // The list is sorted by status, so keep the same fix selected.
-    const pos = [...m.pos];
-    pos[FIX_SECTION] = items(next, FIX_SECTION).indexOf(ref.id);
-    return { data: next, model: { ...m, pos } };
+    const model = { ...m, stay: ref.id };
+    return { data: next, model: placed(model, shownItems(next, model).indexOf(ref.id)) };
   }
   if (key === 'p' && ref.type === 'fix') {
     const text = patchOf(item).after || item.fix;
@@ -336,28 +359,40 @@ export function modelKey(data, m, key) {
   return to(m);
 }
 
+// The keys of a section, for the line at the bottom. `fix` and `again` are those that "c" and "r" have now.
+export function modelHints(data, m, fix, again) {
+  if (isWide(m)) return [['z', 'close'], ['+', 'zoom in'], ['-', 'zoom out'], ['h', 'left'], ['l', 'right'], ['j/k', 'scroll']];
+  const ref = selected(data, m);
+  const own = [[['z', 'full screen'], ['+', 'zoom in'], ['-', 'zoom out']], [['v', 'kind']], [...decisions(ref && find(data, ref)), ...fix], [], [], [], [], [['s', 'status'], ['p', 'copy fix'], ...fix, ['x', 'save plan']]][m.section];
+  return [['[ ]', 'section'], ['j/k', 'move'], ...own, ['/', 'filter'], ['Enter', 'links'], ['o', 'code'], ...(FORMS[TYPES[m.section]] ? [['e', 'edit'], ['n', 'new']] : []), ...again, ['Tab', 'column'], ['⌫', 'back']];
+}
+
 // Short enough for the list; the detail names them in full.
 const SHORT_STRIDE = { 'Information disclosure': 'Disclosure', 'Elevation of privilege': 'Privilege', 'Denial of service': 'Denial' };
 const meter = (n) => (n ? '●'.repeat(Math.max(0, Math.min(4, n))) + '○'.repeat(Math.max(0, 4 - n)) : '?');
 
-function rowOf(data, ref) {
-  if (ref.type === 'component') {
-    const c = find(data, ref);
-    return ['', '', c.name, `${c.category} · ${c.state}`];
-  }
+// How an item looks in the list.
+function rowOf(data, ref, room) {
   const item = find(data, ref);
+  const sub = (text) => [[text, 'dim']];
+  if (ref.type === 'component') return { title: item.name, sub: sub(`${item.category} · ${item.state}`) };
+  if (POINTS[ref.type]) {
+    const more = item.checked === false ? ' · unconfirmed' : '';
+    const kind = item.kind === 'endpoint' ? 'endpoint · ' : '';
+    return { title: item.name, sub: sub(`${kind}${tail(`${item.file.split('/').at(-1)}:${item.line}`, Math.max(8, room - width(kind + more)))}${more}`) };
+  }
   const all = related(data, ref);
-  const count = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+  const threats = counted(all.threat.length, 'threat');
   if (ref.type === 'threat') {
     const kind = SHORT_STRIDE[item.stride] ?? item.stride;
-    return [SHORT[item.severity], item.severity, item.title, all.finding.length ? `${kind} · ${count(all.finding.length, 'finding')}` : kind];
+    const [word, sign, look] = stage(item);
+    return { tag: [short(item.severity), severe(item.severity)], title: item.title, look: word === 'open' ? '' : 'dim', mark: [sign, look], sub: sub(all.finding.length ? `${kind} · ${counted(all.finding.length, 'finding')}` : kind) };
   }
-  if (POINTS[ref.type]) return ['', '', item.name, `${item.kind === 'endpoint' ? 'endpoint · ' : ''}${item.file.split('/').at(-1)}:${item.line}${item.checked === false ? ' · unconfirmed' : ''}`];
-  if (ref.type === 'actor') return ['', '', item.name, count(all.threat.length, 'threat')];
-  if (ref.type === 'dfd') return [item.kind === 'all' ? '◈' : mark(item.kind), 'teal', item.name, `${count(flowsFor(data, item).length, 'flow')} · ${count(all.threat.length, 'threat')}`];
-  if (ref.type === 'asset') return ['', '', item.name, `${item.sensitivity} · ${count(all.threat.length, 'threat')}`];
-  const [status, color] = FIX[fixStatus(item)];
-  return [status, color, patchOf(item).title, `closes 1 · ${SHORT[item.severity]}${item.confirmed ? ' · confirmed' : item.reopened ? ' · came back' : ''}`];
+  if (ref.type === 'actor') return { title: item.name, sub: sub(threats) };
+  if (ref.type === 'asset') return { title: item.name, sub: sub(`${item.sensitivity} · ${threats}`) };
+  if (ref.type === 'dfd') return { tag: [item.kind === 'all' ? '◈' : mark(item.kind), 'teal'], title: item.name, sub: sub(`${counted(flowsFor(data, item).length, 'flow')} · ${threats}`) };
+  const [status, color] = STATUS[fixStatus(item)];
+  return { tag: [short(item.severity), severe(item.severity)], title: patchOf(item).title, sub: [[status, color], [`${item.confirmed ? ' · confirmed' : item.reopened ? ' · came back' : ''} · ${item.file.split('/').at(-1)}`, 'dim']] };
 }
 
 // A threat statement, broken where its grammar turns, with the turning words picked out. The words are
@@ -377,32 +412,6 @@ export function statementLines(text, w, out = []) {
   return out;
 }
 
-const cut = (s, n) => (width(s) <= n ? s : `${[...s].slice(0, n - 1).join('')}…`);
-
-// The first line of a long title shares its line with the number and severity; the rest goes under it.
-function splitTitle(title, room, under) {
-  if (width(title) <= room) return [title, ''];
-  const words = title.split(' ');
-  let n = words.length;
-  while (n > 1 && width(words.slice(0, n).join(' ')) > room) n--;
-  return width(words.slice(0, n).join(' ')) <= room ? [words.slice(0, n).join(' '), cut(words.slice(n).join(' '), under)] : [cut(title, room), ''];
-}
-
-// inView for items of different heights: scrolls only when the choice would leave the screen, so a
-// clicked line stays under the pointer. `gap` is the blank line the last item can do without.
-export function topFor(top, choice, total, rows, heightOf, gap) {
-  const fits = (from, to) => {
-    let used = -gap;
-    for (let i = from; i <= to; i++) if ((used += heightOf(i)) > rows) return false;
-    return true;
-  };
-  let next = Math.max(0, Math.min(top ?? 0, choice, total - 1));
-  next = Math.max(next, choice - rows);
-  while (next < choice && !fits(next, choice)) next++;
-  while (next > 0 && fits(next - 1, total - 1)) next--;
-  return next;
-}
-
 const CHECKED = { supported: ['The code leaves this open, by the AI (it may be wrong).', 'high'], unsupported: ['The code seems to stop this. Check, then press f if so.', 'green'], unsure: ['The code shown does not settle it.', 'amber'] };
 // Returns the lines, and where the chosen finding starts.
 function detail(data, ref, w, view) {
@@ -411,12 +420,14 @@ function detail(data, ref, w, view) {
   const para = (text, style = '', indent = '') => out.push(...wrap(text, w - indent.length).map((t) => [[indent, ''], [t, style]]));
   const head = (text, style = 'brand') => out.push([], [[text, style]]);
   const field = (name, value) => { head(name); para(value || 'not set', value ? '' : 'dim'); };
-  const badge = (severity, text) => out.push([[` ${SHORT[severity]} `, `${severity}Bar`], [` ${text}`, 'purple']]);
 
   if (ref.type === 'threat') {
-    badge(item.severity, `${item.stride} · ${item.id}${item.id.startsWith('M-') ? ' · by model' : item.id.startsWith('D-') ? ' · from data flow' : item.id.startsWith('C-') ? ' · added from chat' : ''}${item.decision === 'false_positive' ? ' · false alarm' : item.decision === 'accepted' ? ' · real, in TICKETS' : ''}`);
-    // The threat is its statement; the short title only names it in the list.
+    const [word, sign, look] = stage(item);
+    out.push([[` ${short(item.severity)} `, `${severe(item.severity)}Bar`], [`  ${sign} ${word === 'real' ? 'real, in TICKETS' : word}`, look]]);
+    para(`${item.stride} · ${item.id}${item.id.startsWith('M-') ? ' · by model' : item.id.startsWith('D-') ? ' · from data flow' : item.id.startsWith('C-') ? ' · added from chat' : ''}`, 'purple');
     out.push([]);
+    out.push(buttons(item.decision ? [['u', 'undo this decision']] : [['a', 'real'], ['f', 'false alarm'], ['e', 'edit']], w), []);
+    // The threat is its statement; the short title only names it in the list.
     statementLines(item.description, w, out);
     if (item.why) {
       head('WHY THIS THREAT');
@@ -445,7 +456,7 @@ function detail(data, ref, w, view) {
       para(item.mitigation, 'green');
     }
     const found = findingsIn(data, ref.id);
-    const open = found.filter((f) => !f.decision).length;
+    const open = found.filter(waits).length;
     if (item.preconditions?.length) head('PRECONDITIONS');
     for (const p of item.preconditions ?? []) para(`· ${p}`);
     head('CODE REVIEW');
@@ -467,8 +478,7 @@ function detail(data, ref, w, view) {
     para(near ? `${near}, listed on the right.` : 'None recorded.', 'dim');
   } else if (ref.type === 'dfd') {
     // Clicking a box in the picture chooses it in the list.
-    const ids = items(data, TYPES.indexOf('dfd'));
-    const target = (element) => ({ item: ids.indexOf(element.id) });
+    const target = (element) => (view.ids.includes(element.id) ? { item: view.ids.indexOf(element.id) } : undefined);
     if (item.kind === 'all') out.push(...wholeDiagram(data.dfd, w, target, view));
     else {
       if (view.wide) out.push([[' ‹ whole diagram ', 'bar', { item: 0 }], ['  ', ''], [' z  close ', 'bar', { wide: true }]], []);
@@ -503,13 +513,14 @@ function detail(data, ref, w, view) {
   } else {
     const patch = patchOf(item);
     para(patch.title, 'bold');
-    para(`${item.file} lines ${item.startLine}-${item.endLine}`, 'blue');
+    para(`${item.file} ${linesOf(item)}`, 'blue');
     out.push([]);
     for (const [sign, text, style] of [['-', patch.before, 'critical'], ['+', patch.after, 'green']]) {
       if (text) out.push(...text.split('\n').map((l) => [[`${sign} ${clean(l)}`, style]]));
     }
     if (!patch.after) para(item.fix, 'green');
-    out.push([], [['EFFORT ', 'dim'], [patch.effort || '?', ''], ['   STATUS ', 'dim'], [` ‹ ${FIX[fixStatus(item)][0]} › `, 'bar']]);
+    out.push([], [['EFFORT ', 'dim'], [patch.effort || '?', ''], ['   STATUS ', 'dim'], [STATUS[fixStatus(item)][0], STATUS[fixStatus(item)][1]]], []);
+    out.push(buttons([['s', 'next status'], ['p', 'copy the fix'], ['x', 'save the plan']], w));
     if (item.confirmed) para('✓ A later review no longer reports this.', 'green');
     else if (item.reopened) para('A later review still reports this, so it is to do again.', 'critical');
     else if (fixStatus(item) === 'done' && !item.fromReview) para('Not confirmed yet. Press r to review again.', 'amber');
@@ -536,7 +547,7 @@ function formLines(form, data, w) {
 
 // The section bar, the attack path, and the three columns.
 export function modelColumns(data, m, widths, height, fullWidth, tick, compact = false) {
-  const ids = items(data, m.section, m.kind);
+  const ids = shownItems(data, m);
   const ref = selected(data, m);
 
   const counts = SECTIONS.map((_, i) => items(data, i).length);
@@ -565,29 +576,19 @@ export function modelColumns(data, m, widths, height, fullWidth, tick, compact =
   if (ref) {
     const all = related(data, ref);
     const chosen = ref.type === 'fix' ? findingFor(data, m) : null;
-    const step = (type) => (type === ref.type ? ref : all[type][0]);
-    const steps = [...(POINTS[ref.type] || ref.type === 'dfd' ? [ref.type] : []), 'actor', 'threat', 'asset', ...(chosen ? ['fix'] : [])].map(step).filter(Boolean);
-    path = [[' PATH  ', 'dim'], ...steps.flatMap((r, i) => {
-      const [text, style] = label(data, r);
-      const short = width(text) > 26 ? `${[...text].slice(0, 25).join('')}…` : text;
-      return [...(i ? [[' ▸ ', 'frame']] : []), [short, r.type === ref.type ? 'bold' : style, { link: r }]];
-    })];
+    const next = (type) => (type === ref.type ? ref : all[type][0]);
+    const steps = [...(POINTS[ref.type] || ref.type === 'dfd' ? [ref.type] : []), 'actor', 'threat', 'asset', ...(chosen ? ['fix'] : [])].map(next).filter(Boolean);
+    const names = steps.map((r) => label(data, r));
+    // The longest names give way first, and only as far as the line needs it.
+    const room = fullWidth - 8 - 3 * (names.length - 1);
+    let most = Math.max(12, ...names.map(([text]) => width(text)));
+    while (most > 12 && names.reduce((n, [text]) => n + Math.min(most, width(text)), 0) > room) most--;
+    path = [[' PATH  ', 'dim'], ...names.flatMap(([text, style], i) => [...(i ? [[' ▸ ', 'frame']] : []), [cut(text, most), steps[i].type === ref.type ? 'bold' : style, { link: steps[i] }]])];
   }
 
   const choice = Math.max(0, Math.min(m.pos[m.section], ids.length - 1));
-  // Everything is numbered as listed, but for the line that stands for the whole diagram. Only threats may
-  // take two lines for their title.
+  // Everything is numbered as listed, but for the line that stands for the whole diagram.
   const skip = m.section === TYPES.indexOf('dfd') ? 1 : 0;
-  const long = m.section === THREAT_SECTION && !compact;
-  const digits = String(Math.max(1, ids.length - skip)).length;
-  const indent = digits + 2;
-  const roomFor = (tag) => widths[0] - 4 - indent - (tag ? width(tag) + 1 : 0);
-  const titleOf = (id) => {
-    const item = find(data, { type: TYPES[m.section], id });
-    return splitTitle(item.title, roomFor(SHORT[item.severity]), widths[0] - 3 - indent);
-  };
-  const perItem = compact ? 2 : 3;
-  const heightOf = (i) => perItem + (long && titleOf(ids[i])[1] ? 1 : 0);
   // The sub-tabs, wrapped if the column is narrow. They take lines from the list.
   const subtabs = [];
   if (m.section === COMPONENT_SECTION) {
@@ -602,59 +603,47 @@ export function modelColumns(data, m, widths, height, fullWidth, tick, compact =
     });
     subtabs.push(line, []);
   }
-  const room0 = Math.max(1, height - subtabs.length);
   m.tops ??= {};
-  const top = (m.tops[m.section] = topFor(m.tops[m.section], choice, ids.length, room0, heightOf, compact ? 0 : 1));
-  // Only the items that fit: working out a row searches the threats and findings.
-  const left = ids.slice(top, top + Math.ceil(height / (long ? 3 : perItem)) + 1).flatMap((id, n) => {
-    const i = top + n;
-    const on = i === Math.min(m.pos[m.section], ids.length - 1);
-    const [tag, color, title, sub] = rowOf(data, { type: TYPES[m.section], id });
-    const target = { item: i };
-    const mark = [on ? '▌' : ' ', 'teal', target];
-    const number = i < skip ? ' '.repeat(indent) : `${String(i + 1 - skip).padStart(digits)}. `;
-    const room = roomFor(tag);
-    // Paths keep their end; other names keep their start.
-    const [name, rest] = long ? titleOf(id) : [cut(title, room), ''];
-    const under = ' '.repeat(indent);
-    const look = on ? 'bold' : '';
-    return [[mark, [number, on ? 'bold' : 'dim', target], [tag ? `${tag} ` : '', color, target], [name, look, target]], ...(rest ? [[mark, [`${under}${rest}`, look, target]]] : []), [mark, [`${under}${sub}`, 'dim', target]], ...(compact ? [] : [[]])];
-  });
-  if (!ids.length) left.push([['Nothing here yet.', 'dim']]);
-  left.unshift(...subtabs);
+  const list = numbered({ count: ids.length, at: choice, top: m.tops[m.section], w: widths[0], rows: Math.max(1, height - subtabs.length), compact, skip, long: m.section === THREAT_SECTION || m.section === FIX_SECTION,
+    row: (i, room) => ({ target: { item: i }, ...rowOf(data, { type: TYPES[m.section], id: ids[i] }, room) }) });
+  m.tops[m.section] = list.top;
+  const left = Object.assign([...subtabs, ...list.lines], { above: list.lines.above, below: list.lines.below, found: [ids.length, items(data, m.section, m.kind).length] });
+  const byHand = FORMS[TYPES[m.section]]; // what you can also write yourself
+  const nothing = m.find ? 'Nothing matches the filter.' : NONE[m.section];
+  if (!ids.length) left.push(...wrap(nothing, widths[0] - 2).map((t) => [[t, 'dim']]), ...(byHand && !m.find ? [[], button('n', 'write one')] : []));
 
   const w = widths[1] - 2;
   const status = [];
   if (m.busy) status.push([[`${SPIN[tick % SPIN.length]} reviewing… Esc stops`, 'amber']], []);
-  if (m.note) status.push(...wrap(m.note, w).map((t) => [[t, 'green']]), []);
-  const shape = { zoom: m.zoom, pan: m.pan, wide: isWide(m) };
+  if (m.note) status.push(...wrap(m.note, w).map((t) => [[t, noteLook(m.note)]]), []);
+  const shape = { zoom: m.zoom, pan: m.pan, wide: isWide(m), ids };
   const view = !m.form && ref ? detail(data, ref, w, shape) : null;
   m.pan = shape.pan ?? m.pan;
-  const body = m.form ? formLines(m.form, data, w) : view ?? [[['Nothing here. Press r to scan, or n to add one.', 'dim']]];
+  const body = m.form ? formLines(m.form, data, w) : view ?? wrap(m.find ? 'Esc shows everything again.' : byHand ? 'A scan writes these down. Press r to scan, or n to write one yourself.' : 'A scan writes these down. Press r to scan.', w).map((t) => [[t, 'dim']]);
   const max = Math.max(0, body.length + status.length - height);
   const base = m.form ? Math.max(0, m.form.at + 6 - height) : 0;
   const scroll = m.form ? base : Math.max(0, Math.min(max, base + m.scroll));
   if (!m.form) m.scroll = scroll - base;
-  const middle = [...status, ...body].slice(scroll);
 
-  const list = links(data, m);
+  const all = links(data, m);
   const right = [];
   let chosen = 0;
-  list.forEach((link, i) => {
-    if (link.heading !== list[i - 1]?.heading) right.push(...(i ? [[]] : []), [[link.heading, 'brand']]);
+  all.forEach((link, i) => {
+    if (link.heading !== all[i - 1]?.heading) right.push(...(i ? [[]] : []), [[link.heading, 'brand']]);
     const on = m.column === 2 && i === m.link;
     if (i === m.link) chosen = right.length;
     const [text, style] = label(data, link);
     right.push([[on ? '▌' : ' ', 'teal'], ['▸ ', 'dim', { link }], [text, on ? 'bar' : style, { link }]]);
   });
-  if (!list.length) right.push([['Nothing linked.', 'dim']]);
+  if (!all.length) right.push([['Nothing linked.', 'dim']]);
   if (m.section === FIX_SECTION) {
-    const all = live(data);
-    const done = all.filter((f) => fixStatus(f) === 'done');
-    right.push([], [['PROGRESS', 'brand']], [[`${done.length} of ${all.length} done`, 'green']], [[`${done.filter((f) => f.confirmed).length} confirmed`, 'dim']]);
+    const fixes = live(data);
+    const done = fixes.filter((f) => fixStatus(f) === 'done');
+    right.push([], [['PROGRESS', 'brand']], [[`${done.length} of ${fixes.length} done`, 'green']], [[`${done.filter((f) => f.confirmed).length} confirmed`, 'dim']]);
   }
 
-  const position = ids.length > skip ? Math.min(m.pos[m.section], ids.length - 1) + 1 - skip : 0;
-  const heads = [`${SECTIONS[m.section]}${position ? `  ${position} of ${ids.length - skip}` : ''}`, m.form ? 'EDIT' : ref?.type === 'dfd' ? 'DIAGRAM' : `DETAIL${ref && ['component', 'threat', 'actor', 'asset'].includes(ref.type) ? `  ${ref.id}` : ''}`, 'LINKED'];
-  return { bar, under, path: fit(path, fullWidth), titles: heads, blocks: [left, middle, right.slice(Math.max(0, chosen - height + 2))] };
+  const position = ids.length > skip ? choice + 1 - skip : 0;
+  const titles = [{ name: SECTIONS[m.section], more: position ? `${position} of ${ids.length - skip}` : '' },
+    { name: m.form ? 'EDIT' : ref?.type === 'dfd' ? 'DIAGRAM' : 'DETAIL', more: !m.form && ref && ['component', 'threat', 'actor', 'asset'].includes(ref.type) ? ref.id : '' }, { name: 'LINKED' }];
+  return { bar, under, path: fit(path, fullWidth), titles, blocks: [left, part([...status, ...body], scroll, height), part(right, Math.max(0, chosen - height + 2), height)] };
 }

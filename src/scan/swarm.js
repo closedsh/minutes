@@ -13,6 +13,7 @@ import { places, judge, record, MAX_PLACES } from './hunt.js';
 import { validate } from './validate.js';
 import { redteam } from './redteam.js';
 import { carry } from '../ui/redteam.js';
+import { counted } from '../shared/words.js';
 
 export const ROLES = { hunt: 'HUNTERS', trace: 'TRACER', check: 'SKEPTIC', chain: 'CHAINER' };
 const MAX_TRACES = 12;
@@ -75,7 +76,7 @@ export async function swarm({ ask, investigate, kinds = CLASSES, path = '', file
     const total = found.reduce((n, f) => n + f.at.length, 0);
     if (!total) return;
     const stats = (board.stats[kind.id] ??= { places: 0, skipped: 0, files: 0, known: [], safe: 0, unsure: [], raised: [] });
-    onEvent(why || `Pattern search matched ${total} place(s) in ${found.length} file(s): ${many(found.map((f) => `${f.file} line ${many(f.at)}`))}`);
+    onEvent(why || `Pattern search matched ${counted(total, 'place')} in ${counted(found.length, 'file')}: ${many(found.map((f) => `${f.file} line ${many(f.at)}`))}`);
     for (const { file, lines, at } of found) {
       covered.add(`${kind.id} ${file}`);
       const taken = at.slice(0, Math.max(0, MAX_PLACES - stats.places));
@@ -84,7 +85,7 @@ export async function swarm({ ask, investigate, kinds = CLASSES, path = '', file
       if (taken.length) stats.files++;
       for (let i = 0; i < taken.length; i += PER_QUESTION) {
         const lineNumbers = taken.slice(i, i + PER_QUESTION);
-        queued('hunt', hunting, { kind, file, lines, at: lineNumbers, depth: why ? 1 : 0, doing: `@${kind.id}: judging line(s) ${many(lineNumbers)}` });
+        queued('hunt', hunting, { kind, file, lines, at: lineNumbers, depth: why ? 1 : 0, doing: `@${kind.id}: judging line${lineNumbers.length === 1 ? '' : 's'} ${many(lineNumbers)}` });
       }
     }
   };
@@ -115,7 +116,7 @@ export async function swarm({ ask, investigate, kinds = CLASSES, path = '', file
   if (investigate && unsure.length) {
     const tracing = [];
     for (const job of unsure.slice(0, MAX_TRACES)) queued('trace', tracing, job);
-    onEvent(`Tracing ${tracing.length} unsure place(s) across files.`);
+    onEvent(`Tracing ${counted(tracing.length, 'unsure place')} across files.`);
     await phase('trace', tracing, agents, async (job) => {
       const answers = await judge({ ask: investigate, ...job, graph, readLines, context, signal });
       const [answer] = answers;
@@ -152,7 +153,7 @@ export async function swarm({ ask, investigate, kinds = CLASSES, path = '', file
   if (standing.length) {
     const checking = [];
     for (const r of standing) queued('check', checking, { ...r, doing: `disproving "${r.title.slice(0, 50)}"` });
-    onEvent(`Validating ${standing.length} finding(s): reading more code to try to disprove each one.`);
+    onEvent(`Validating ${counted(standing.length, 'finding')}: reading more code to try to disprove ${standing.length === 1 ? 'it' : 'them'}.`);
     await phase('check', checking, agents, async (job) => {
       await validate({ ask, investigate, current, apply, readLines, context, signal, only: (file, f) => file === job.file && f.startLine === job.line && f.tag === job.kind,
         onEvent: (e) => { if (e.type === 'step') onEvent(e.text); else if (e.kept) onEvent(`Kept "${e.title}" at ${e.file}:${e.line} after validation.`); } });
@@ -176,7 +177,7 @@ export async function swarm({ ask, investigate, kinds = CLASSES, path = '', file
         if (!scenarios.length) return;
         apply({ ...current(), redteam: { at: new Date().toISOString(), scenarios: carry(current().redteam?.scenarios, scenarios) } });
         board.scenarios = scenarios.length;
-        onEvent(`${scenarios.length} attack scenario(s) are on PENTEST.`);
+        onEvent(`PENTEST has ${counted(scenarios.length, 'attack scenario')}.`);
       } catch (err) {
         signal?.throwIfAborted();
         onEvent(`No attack scenarios: ${err.message}`);
@@ -189,5 +190,5 @@ export async function swarm({ ask, investigate, kinds = CLASSES, path = '', file
 // One paragraph on how the swarm ended.
 export function summary(board) {
   const sum = (pick) => Object.values(board.stats).reduce((n, s) => n + pick(s), 0);
-  return `**Swarm**: ${Object.keys(board.stats).length} kind(s) of bug, ${sum((s) => s.places)} place(s): ${sum((s) => s.vulnerable?.length ?? 0)} vulnerable, ${sum((s) => s.safe)} safe, ${sum((s) => s.unsure.length)} unsure, ${board.merged} merged.`;
+  return `**Swarm**: ${counted(Object.keys(board.stats).length, 'kind')} of bug, ${counted(sum((s) => s.places), 'place')}: ${sum((s) => s.vulnerable?.length ?? 0)} vulnerable, ${sum((s) => s.safe)} safe, ${sum((s) => s.unsure.length)} unsure, ${board.merged} merged.`;
 }

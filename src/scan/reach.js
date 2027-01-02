@@ -6,6 +6,7 @@
 // This is call-graph reachability, a strong proxy for taint — not a data-flow proof. A path means the sink
 // can be reached; it does not prove attacker data arrives unsanitised. No path from a known entry is the
 // useful half: it marks findings that are far likelier to be dead code, internal-only, or false positives.
+import { counted } from '../shared/words.js';
 
 // The function that contains a line: of the symbols in that file, the last one that begins on or before
 // the line. Symbols are sorted by line, so functions span from their line to just before the next one.
@@ -106,7 +107,7 @@ export function reachReport(analysis, knowledge) {
   }
   if (!analysis.findings) return '**Reachability**: no findings to trace. Run a scan first.';
   const t = analysis.totals;
-  const head = `**Reachability** (call graph): ${analysis.findings} finding(s) against ${analysis.entries} entry point(s) — ${t.reachable ?? 0} reachable, ${t['no-path'] ?? 0} with no path from an entry, ${t.unknown ?? 0} not in the graph.`;
+  const head = `**Reachability** (call graph): ${counted(analysis.findings, 'finding')} against ${counted(analysis.entries, 'entry point')} — ${t.reachable ?? 0} reachable, ${t['no-path'] ?? 0} with no path from an entry, ${t.unknown ?? 0} not in the graph.`;
   // Worst, then reachable first: a reachable critical is what a reviewer should open now.
   const rows = [...analysis.rows].sort((a, b) =>
     ORDER[a.status] - ORDER[b.status] || (RANK[b.finding.severity] ?? 0) - (RANK[a.finding.severity] ?? 0));
@@ -115,7 +116,7 @@ export function reachReport(analysis, knowledge) {
     const where = `\`${f.file}:${findingLine(f)}\``;
     const head2 = `- ${f.severity ? `${f.severity} ` : ''}${f.title} ${where}`;
     if (r.status === 'reachable') {
-      const via = `reachable from **${entryName(r.via)}**${r.depth ? ` in ${r.depth} call(s)` : ' (input arrives here)'}`;
+      const via = `reachable from **${entryName(r.via)}**${r.depth ? ` in ${counted(r.depth, 'call')}` : ' (input arrives here)'}`;
       const path = r.path.length > 1 ? `\n    path: ${r.path.map((id) => labelOf(knowledge, id)).join(' → ')}` : '';
       return `${head2}\n    ${via}${path}`;
     }

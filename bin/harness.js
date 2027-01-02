@@ -2,6 +2,7 @@
 import os from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
+import { counted } from '../src/shared/words.js';
 
 const HELP = `Usage: minutes [folder]        open the app on a folder (default: this one); /scan scans it
        minutes scan [folder]   scan and write the reports, without opening the app
@@ -36,12 +37,12 @@ async function main() {
   const { runTui } = await import('../src/ui/tui.js');
 
   if (first === 'demo') {
-    const { demo, demoFiles } = await import('../src/ui/demo.js');
+    const { demo, demoFiles, demoPlan } = await import('../src/ui/demo.js');
     const contents = demoFiles();
     const { demoCode } = await import('../src/ui/code-review.js');
     const { buildGraph } = await import('../src/analysis/graph.js');
     const { memoryArtifacts } = await import('../src/ui/artifacts.js');
-    return runTui({ ...demo, artifacts: memoryArtifacts(), buildGraph: () => buildGraph(Object.keys(demoCode.graphSources), (f) => demoCode.graphSources[f]), files: Object.keys(contents).sort(), readFile: (file) => contents[file], codeResults: {} });
+    return runTui({ ...demo, redteam: demoPlan, artifacts: memoryArtifacts(), buildGraph: () => buildGraph(Object.keys(demoCode.graphSources), (f) => demoCode.graphSources[f]), files: Object.keys(contents).sort(), readFile: (file) => contents[file], codeResults: {} });
   }
 
   if (first === 'eval') {
@@ -58,7 +59,7 @@ async function main() {
       const { runPipeline } = await import('../src/scan/pipeline.js');
       const prefs = loadSettings();
       const cases = loadCorpus(values.corpus);
-      console.error(clean(`Scoring ${cases.length} case(s) from ${values.corpus}. This runs a scan per case and costs model time.`));
+      console.error(clean(`Scoring ${counted(cases.length, 'case')} from ${values.corpus}. This runs a scan per case and costs model time.`));
       let total = emptyScore();
       for (const c of cases) {
         const { data: start, repo } = openScreenData(c.root, { needModel: false });
@@ -80,7 +81,7 @@ async function main() {
     const labels = labelsFromMemory(openMemory(repo.root).decisions());
     if (!labels.length) { console.log('No labels yet. Accept or reject findings in SECURE CODE REVIEW (they are remembered), then eval scores the scan against them.'); return; }
     const s = score(allFindings(data), labels, { tolerance: 3 });
-    console.log(scoreReport(s, { title: `Eval against ${labels.length} decision(s)`, verbose }).replaceAll('**', ''));
+    console.log(scoreReport(s, { title: `Eval against ${counted(labels.length, 'decision')}`, verbose }).replaceAll('**', ''));
     return;
   }
 
@@ -123,7 +124,7 @@ async function main() {
     // Turn earlier decisions into lessons the scan can use.
     try {
       const made = await memory.reflect((prompt, schema) => ask(prompt, schema, undefined, undefined, prefs), (f) => { try { return repo.readLines(f).join('\n'); } catch { return ''; } });
-      if (made) console.error(clean(`Learned ${made} lesson(s) from earlier decisions.`));
+      if (made) console.error(clean(`Learned ${counted(made, 'lesson')} from earlier decisions.`));
     } catch { /* lessons never stop a scan */ }
     const stats = await runPipeline({ ask: (prompt, schema) => ask(prompt, schema, undefined, undefined, prefs), deep: Boolean(prefs.apiUrl), investigate: investigator({ repo, prefs }), model: idOf(prefs), agents: agentsOf(prefs), knowledge: buildKnowledge, memory, codeql: prefs.codeql ? (files, readLines, options) => analyzeCodeql(repo.root, files, readLines, options) : undefined, query: prefs.codeql ? (language, ql, files, readLines, options) => runQuery(repo.root, language, ql, files, readLines, options) : undefined, points: prefs.codeql ? (files, readLines, options) => findPoints(repo.root, files, readLines, options) : undefined, probe: prefs.codeql ? probeQuery : undefined, files: repo.list(), readLines: repo.readLines, current: () => latest, apply: (next) => { latest = next; save(); }, onStep: (s) => s.done || s.end || console.error(clean(`  step ${s.stage}/10 ${s.pass} ${s.agent ? `[agent ${s.agent}] ${s.file} ` : ''}· ${s.doing}`)), onEvent: (e) => e.type === 'step' && console.error(clean(e.text)) });
     if (stats.files && prefs.swarm) {
@@ -137,7 +138,7 @@ async function main() {
       console.error(clean(text.replaceAll('**', '').replaceAll('`', '')));
     }
     writeReports(latest);
-    console.log(`${stats.files} file(s). CodeQL alerts ${stats.alerts}, AI review ${stats.review.proposed} raised, ${stats.review.confirmed} confirmed, ${stats.review.rejected} rejected, threats ${stats.threats}. Reports are in .harness/artifacts.`);
+    console.log(`${counted(stats.files, 'file')}. CodeQL alerts ${stats.alerts}, AI review ${stats.review.proposed} raised, ${stats.review.confirmed} confirmed, ${stats.review.rejected} rejected, threats ${stats.threats}. Reports are in .harness/artifacts.`);
     if (!stats.analysed.length) console.log('CodeQL did not run, so the review is the model’s alone.');
     return;
   }

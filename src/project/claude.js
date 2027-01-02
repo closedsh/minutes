@@ -13,6 +13,7 @@ import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { configDir } from './settings.js';
+import { counted } from '../shared/words.js';
 
 const CHANNEL_SERVER = fileURLToPath(new URL('../../plugins/claude-code-channel/minutes-channel.mjs', import.meta.url));
 
@@ -41,7 +42,7 @@ async function pushWhenReady({ dir, port, token }, log) {
   for (let attempt = 0; attempt < 30; attempt++) {
     try {
       const res = await notify({ dir, url: `http://127.0.0.1:${port}`, token });
-      if (res.sent > 0) log(`Pushed ${res.sent} finding(s) from the last scan into Claude Code.`);
+      if (res.sent > 0) log(`Pushed ${counted(res.sent, 'finding')} from the last scan into Claude Code.`);
       return; // sent, or nothing to send
     } catch {
       await new Promise((r) => setTimeout(r, 1000)); // channel not up yet; retry

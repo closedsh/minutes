@@ -61,9 +61,94 @@ export const demo = {
   ],
 };
 
+// What comes before the flagged lines in each sample file.
+const ABOVE = {
+  'api/invoices.py': `"""Invoices of the signed-in customer."""
+from datetime import date
+
+from fastapi import APIRouter, Depends, HTTPException, Response
+from sqlalchemy import select
+
+from auth import current_user
+from db.models import Invoice
+from db.session import db
+
+router = APIRouter()
+
+
+def as_row(inv: Invoice) -> dict:
+    return {"id": inv.id, "total": str(inv.total), "due": inv.due}
+
+
+@router.get("/invoices")
+def list_invoices(user=Depends(current_user)):
+    query = select(Invoice).where(Invoice.owner_id == user.id)
+    rows = db.scalars(query.order_by(Invoice.due.desc())).all()
+    return [as_row(inv) for inv in rows]
+
+
+@router.get("/invoices/overdue")
+def overdue(user=Depends(current_user)):
+    query = select(Invoice).where(Invoice.owner_id == user.id)
+    late = query.where(Invoice.due < date.today())
+    return [as_row(inv) for inv in db.scalars(late)]
+
+
+@router.get("/invoices/{invoice_id}/pdf")
+def invoice_pdf(invoice_id: int, user=Depends(current_user)):
+    inv = db.get(Invoice, invoice_id)
+    if inv is None or inv.owner_id != user.id:
+        raise HTTPException(404)
+    return Response(inv.as_pdf(), media_type="application/pdf")
+`,
+  'api/orders.py': `"""Orders of the signed-in customer."""
+from fastapi import APIRouter, Depends
+from sqlalchemy import select, text
+
+from auth import current_user
+from db.models import Order
+from db.session import db
+
+router = APIRouter()
+
+
+@router.get("/orders")
+def list_orders(user=Depends(current_user)):
+    query = select(Order).where(Order.owner_id == user.id)
+    return db.scalars(query.order_by(Order.id.desc())).all()
+
+
+@router.get("/orders/search")`,
+  'webhooks/verify.py': `import hmac
+import os
+from hashlib import sha256
+
+SECRET = os.environ["WEBHOOK_SECRET"].encode()
+`,
+};
+
+// A pentest plan for the sample, with one of its scenarios tried. What it cites is taken from the sample above.
+const finding = (i) => { const f = demo.findings[i]; return { id: `F${i + 1}`, kind: 'finding', label: f.title, file: f.file, line: f.startLine }; };
+const entry = (i) => { const e = demo.entries[i]; return { id: `E${i + 1}`, kind: 'entry', label: e.name, file: e.file, line: e.line }; };
+const does = (action, ...refs) => ({ action, proven: refs.some((r) => r.kind === 'finding'), refs });
+export const demoPlan = { at: '', scenarios: [
+  { title: 'Copy the invoices of every customer', severity: 'critical', attacker: 'Anyone with an account', goal: 'Read invoices that belong to other customers.', impact: 'Names, addresses and amounts leak',
+    steps: [does('Open your own invoice and note its number.', entry(0)), does('Ask for the next number, which belongs to someone else.', finding(0)), does('Repeat for every number.')],
+    stoppedBy: 'Return 404 unless the invoice belongs to the signed-in user.', testSteps: ['Make two test accounts, A and B.', 'As A, ask for an invoice of B.', 'Write down whether you got it or a 404.'], done: ['Make two test accounts, A and B.'] },
+  { title: 'Read the order database through the search box', severity: 'high', attacker: 'Anyone with an account', goal: 'Read the orders of all customers.', impact: 'Every order can be read or changed', status: 'yes',
+    steps: [does('Send SQL as the search text.', entry(1)), does('The text becomes part of the statement.', finding(1))],
+    stoppedBy: 'Use bound parameters for every query.', testSteps: ['Search for a single quote.', 'Look for a database error.'], done: ['Search for a single quote.', 'Look for a database error.'] },
+  { title: 'Mark an order as paid without paying', severity: 'medium', attacker: 'Anyone on the internet', goal: 'Get goods for free.', impact: 'Unpaid orders are sent out',
+    steps: [does('Send a forged payment event.', entry(2)), does('Guess the signature from how long the check takes.', finding(2))],
+    stoppedBy: 'Compare signatures in constant time.', testSteps: ['Send an event with a wrong signature.'], done: [] },
+] };
+
 // The sample files behind the sample findings, with the flagged lines at the right numbers.
 export function demoFiles() {
-  const files = Object.fromEntries(demo.findings.map((f) => [f.file, [...Array(f.code.start - 1).fill(''), ...f.code.lines]]));
+  const files = Object.fromEntries(demo.findings.map((f) => {
+    const above = ABOVE[f.file].split('\n');
+    return [f.file, [...above, ...Array(f.code.start - 1 - above.length).fill(''), ...f.code.lines]];
+  }));
   files['api/refunds.py'] = ['def refund(order_id: int, user=Depends(support)):', '    payments.refund(order_id)'];
   return files;
 }

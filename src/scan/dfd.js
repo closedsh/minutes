@@ -3,6 +3,7 @@
 // processes, and says which of those each way in and out connects to.
 import { object, oneOf, text, shape } from './model-review.js';
 import { pool } from '../shared/pool.js';
+import { counted } from '../shared/words.js';
 
 const short = (s, n = 60) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, n);
 const BATCH = 15;
@@ -75,7 +76,7 @@ export async function buildDfd({ ask, current, apply, knowledge, signal, agents 
   }
   const dfd = { externals, stores, processes, flows: flows.map((f, i) => ({ id: `F${i + 1}`, ...f })) };
   apply({ ...current(), dfd });
-  onEvent({ type: 'step', text: `Data flow diagram: ${externals.length} external, ${processes.length} process(es), ${stores.length} store(s), ${dfd.flows.length} flow(s).` });
+  onEvent({ type: 'step', text: `Data flow diagram: ${externals.length} external, ${counted(processes.length, 'process', 'processes')}, ${counted(stores.length, 'store')}, ${counted(dfd.flows.length, 'flow')}.` });
   return dfd;
 }
 

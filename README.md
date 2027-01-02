@@ -98,7 +98,7 @@ npm install -g @closedsh/minutes-harness@latest
 | `minutes` | Opens the harness on the current folder. |
 | `minutes <folder>` | Opens the harness on that folder. |
 | `minutes scan <folder>` | Scans and writes reports. The harness does not open. |
-| `minutes demo` | Opens the harness with sample data. |
+| `minutes demo` | Opens the harness with sample data. It needs no API key. |
 
 ## What a scan does
 
@@ -113,9 +113,37 @@ npm install -g @closedsh/minutes-harness@latest
 
 Several agents work at the same time. To change the number, set **Scan agents** in SETTINGS.
 
+## Find your way
+
+**Search everything.** Press `Ctrl+K` on any tab and type a few letters. It finds tabs, actions, findings, threats, tickets, files and settings. `Enter` takes you there.
+
+![Search](assets/23-search.png)
+
+**Filter a list.** Press `/` on any tab but CHAT, and type. Each word must be in the title, place or kind of an item. `Enter` keeps the filter and `Esc` shows everything again. These words ask what an item is:
+
+| Word | Shows |
+|---|---|
+| `is:open` | What waits for your decision. |
+| `is:real` `is:false` | What you decided. |
+| `is:fixed` `is:risk` | What is fixed, or has its risk kept. |
+| `is:critical` `is:high` `is:medium` `is:low` | One severity. |
+| `is:confirmed` `is:unproven` | What the AI thinks. |
+| `is:todo` `is:doing` `is:done` | Tickets by status. |
+| `is:spoofing` … | Threats of one kind. Any name of STRIDE works. |
+
+**See what waits.** The number beside a tab is how much waits for you there. The counts at the top right are the findings that you have not judged yet. Click one to see them.
+
+**Use the mouse.** Tabs, rows, buttons, counts and the keys at the bottom of the screen can all be clicked. The wheel moves what is under the pointer.
+
+**Ask for help.** Press `?` on any tab but CHAT. The keys of the tab you came from are at the top.
+
 ## Tickets
 
 **TICKETS** lists every issue that you marked as real. Press `a` on it in **SECURE CODE REVIEW**, or on a threat in **THREAT MODEL**. Each ticket has the tag **THREAT MODEL**, **CODE REVIEW** or both.
+
+While you have no tickets, the tab lists the issues that wait for your decision, worst first. Press `a` to make the first ticket, `Enter` to see the details, or `r` to scan. Later, `w` shows the issues that still wait.
+
+![No tickets yet](assets/24-first-ticket.png)
 
 ![Tickets](assets/21-tickets.png)
 
@@ -126,6 +154,7 @@ Several agents work at the same time. To change the number, set **Scan agents** 
 | `u` | Remove the mark. The issue leaves the list. |
 | `f` | It was a false alarm. |
 | `o` | Open the code. |
+| `w` | Show the issues that wait for your decision, or go back to the tickets. |
 
 ## Threat model
 
@@ -150,6 +179,7 @@ If the diagram does not fit, use these keys. You can also click the buttons abov
 | `+` | Zoom in. The boxes show longer names. |
 | `h` `l` | Move left or right when the diagram is wider than the screen. |
 | `z` | Show the diagram on the full screen. Press `z` or Esc to close it. |
+
 If the diagram does not show, make the column wider.
 
 ![Data flow diagram](assets/18-threat-dfd.png)
@@ -167,7 +197,7 @@ CodeQL runs its own queries. minutes then validates all findings:
 
 ![Secure code review](assets/10-secure-code-review.png)
 
-Press `a` to accept a finding. Press `f` to mark a false positive. Press `u` to undo.
+Press `a` if a finding is real: it becomes a ticket. Press `f` if it is a false alarm. Press `u` to undo.
 
 Click a finding, or press `Enter` on it, to see it on the whole screen. It has the tabs **CODE**, **DETAILS**, **DATA FLOW**, **FIX** and **VALIDATION**. Press `[` `]` to change the tab, `n` `p` for the next or previous finding, and `Esc` to go back.
 
@@ -224,7 +254,7 @@ The coordinator is ordinary code. There is no token limit, so a swarm runs until
 
 ## PENTEST
 
-Press `9` for the PENTEST tab, then `r`. `minutes` takes up to six of the worst findings, from different files first, and asks the model how each could be used in an attack. It shows the model the code around the finding. Each scenario has a diagram, the finding that each step cites, the fixes that break the chain and a test plan. The model chooses the citations, so read a finding before you rely on the step.
+Press `9` for the PENTEST tab, then `r`. Before the first scan, `r` starts that. `minutes` takes up to six of the worst findings, from different files first, and asks the model how each could be used in an attack. It shows the model the code around the finding. Each scenario has a diagram, the finding that each step cites, the fixes that break the chain and a test plan. The model chooses the citations, so read a finding before you rely on the step.
 
 | Key | What it does |
 |---|---|
@@ -232,6 +262,8 @@ Press `9` for the PENTEST tab, then `r`. `minutes` takes up to six of the worst 
 | `v` | Records reproduced, not reproduced or to test. |
 | `f` | Ranks the findings by how many chains rest on them. |
 | `x` | Saves a pentest report to ARTIFACTS. |
+
+![Pentest](assets/22-pentest.png)
 
 Your results are kept when you build the scenarios again. You do the testing, on your own test copy. `minutes` runs nothing and sends nothing to any system.
 
@@ -317,21 +349,25 @@ To measure them, `node scripts/bench.mjs` scans a small app with planted bugs. I
 The overview shows the risk of the project on one screen:
 
 - The risk level, from the worst unfixed finding.
+- When the last scan was, and how many issues are new, gone or unchanged since the one before.
+- The next steps: what to decide, fix, test and report. `Enter` does the first one.
 - A heat map of the threats by likelihood and impact.
 - The files and assets with the most risk.
 - The progress of the fixes.
+
+Click a number, a bar or a cell of the heat map to see the issues behind it.
 
 ![Overview](assets/15-overview.png)
 
 ## Graphs
 
-Press `v` to change between calls, imports and data flow.
+Press `v` to change between calls, imports and data flow. `▲` marks a file with open findings.
 
 ![Data flow diagram](assets/13-graph-data-flow.png)
 
 ## Chat
 
-Ask questions about the code, for example *Which 5 files have the most lines?*
+Ask questions about the code, for example *Which 5 files have the most lines?* A new chat offers a few questions to start with: press `Tab` to use the first, or click one.
 Chat can count lines, list, search and read files, and look up the scan results. It cannot change your files or run them by itself.
 
 Type `@` to tag a finding. A list opens: type part of its title or file to narrow it, choose with `↑` `↓` and press `Enter`, or click it. The message then has a tag such as `@F2`, and the model receives that finding. You can tag up to three.
@@ -403,7 +439,11 @@ Type `/` in CHAT to see the commands. Use the arrow keys to choose, `Tab` to com
 
 | Key | Result |
 |---|---|
+| `Ctrl+K` or `:` | Searches everything. `:` works outside Chat. |
+| `/` | Filters the list, outside Chat. |
+| `?` | Shows the keys, outside Chat. |
 | `Shift+Tab` | Opens the next tab. |
+| `1` to `9`, `0` | Opens that tab, outside Chat. |
 | `Ctrl+T` | Opens a new chat, from any tab. |
 | `Ctrl+W` | Closes this chat. With something typed, it deletes the last word. |
 | `←` `→` | Shows the chat beside this one, if nothing is typed. `Ctrl+PgUp` and `Ctrl+PgDn` always do. |
@@ -411,10 +451,11 @@ Type `/` in CHAT to see the commands. Use the arrow keys to choose, `Tab` to com
 | `Tab` | Moves to the next column. |
 | `<` `>` | Makes the column narrower or wider. |
 | `=` | Puts the usual column widths back. |
-| `j` `k` or arrows | Moves up and down. |
-| `Esc` | Stops a reply or goes back to Chat. |
+| `j` `k` or arrows | Moves up and down. `Home` and `End` go all the way. |
+| `a` `f` `u` | The issue is real, is a false alarm, or undo that. |
+| `Esc` | Goes back, and from there to Chat. In Chat, it stops a reply or a scan. On the other tabs, press it twice to stop a scan. |
 | `Ctrl+L` | Draws the screen again. |
-| `q` | Quits. In Chat, use `Ctrl+C`. |
+| `q` | Quits. In Chat, use `Ctrl+C`. While minutes works, press it twice. |
 
 Some terminals keep a few of these keys for themselves. The mouse and the commands always work.
 

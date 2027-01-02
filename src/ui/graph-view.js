@@ -1,9 +1,17 @@
 // The GRAPHS tab. No terminal access here.
-import { wrap, inView } from './text.js';
+import { wrap, inView, width } from './text.js';
+import { step, stepIn, remember, passes, bySeverity, severe, waits, counted, tail, button, part } from './parts.js';
 import { mermaid } from '../analysis/graph.js';
 import { INSTALL } from '../analysis/knowledge.js';
 
-export const newGraphs = () => ({ file: 0, column: 0, scroll: 0, depth: 2, graph: null, note: '', view: 0 });
+export const newGraphs = () => ({ file: 0, column: 0, scroll: 0, depth: 2, graph: null, view: 0, find: '' });
+const NAMES = { calls: 'CALLS', imports: 'IMPORTS', flows: 'DATA FLOW' };
+
+// The worst open finding of each file that has one.
+export const flaggedFiles = remember(['findings', 'codeResults'], (data) => {
+  const open = [...data.findings, ...Object.entries(data.codeResults ?? {}).flatMap(([file, r]) => r.findings.map((f) => ({ ...f, file })))].filter(waits);
+  return new Map(open.sort((a, b) => bySeverity(b, a)).map((f) => [f.file, severe(f.severity)]));
+});
 
 // Built on first use and kept, because it reads every source file.
 function load(data, graphs) {
@@ -16,18 +24,28 @@ function load(data, graphs) {
   return graphs;
 }
 
-export const selectNode = (graphs, n) => ({ ...graphs, file: Math.max(0, Math.min((graphs.files?.length ?? 0) - 1, n)), scroll: 0, note: '' });
+export const selectNode = (graphs, n) => ({ ...graphs, file: Math.max(0, Math.min((graphs.files?.length ?? 0) - 1, n)), scroll: 0 });
+export const setView = (graphs, view) => ({ ...graphs, view, scroll: 0 });
+
+// The places of the files that pass the filter.
+const shownNodes = ({ files, find }) => files.flatMap((name, i) => (!find || passes(find, name) ? [i] : []));
+export function findGraph(data, before, find) {
+  const graphs = { ...load(data, before), find };
+  const list = shownNodes(graphs);
+  return !find || !list.length || list.includes(graphs.file) ? graphs : selectNode(graphs, list[0]);
+}
 
 export function graphKey(data, graphs, key) {
   load(data, graphs);
-  const delta = key === 'up' || key === 'k' ? -1 : key === 'down' || key === 'j' ? 1 : 0;
+  const delta = step(key);
   if (key === 'tab' || key === 'right') return { ...graphs, column: (graphs.column + 1) % 3 };
   if (key === 'left') return { ...graphs, column: (graphs.column + 2) % 3 };
-  if (delta && graphs.column === 0) return selectNode(graphs, graphs.file + delta);
+  if (delta && graphs.column === 0) return selectNode(graphs, stepIn(shownNodes(graphs), graphs.file, delta));
   if (delta) return { ...graphs, scroll: Math.max(0, graphs.scroll + delta) };
-  if (key === 'v') return { ...graphs, view: (graphs.view + 1) % viewsOf(data).length, scroll: 0, note: '' };
+  if (key === 'pageup' || key === 'pagedown') return { ...graphs, scroll: Math.max(0, graphs.scroll + (key === 'pageup' ? -10 : 10)) };
+  if (key === 'v') return setView(graphs, (graphs.view + 1) % viewsOf(data).length);
   if (key === 'd') return { ...graphs, depth: (graphs.depth % 3) + 1, scroll: 0 };
-  if (key === 'r') return { ...newGraphs(), depth: graphs.depth, note: 'Rebuilt.' };
+  if (key === 'r') return { ...newGraphs(), depth: graphs.depth, find: graphs.find, note: 'Built again.' };
   if (key === 'e' || key === 'w') {
     const file = key === 'e' ? graphs.files[graphs.file] : null;
     if (!graphs.files.length) return graphs;
@@ -35,7 +53,7 @@ export function graphKey(data, graphs, key) {
       const name = data.artifacts.write(file ? 'graph-file' : 'graph-repo', 'mmd', mermaid(graphs.graph, file, graphs.depth));
       return { ...graphs, note: `Saved ${name} (see ARTIFACTS).` };
     } catch (err) {
-      return { ...graphs, note: err.message };
+      return { ...graphs, note: `✗ ${err.message}` };
     }
   }
   return graphs;
@@ -100,6 +118,14 @@ function symbols(knowledge, file) {
   return out.length ? out : [[[' No functions or classes found here.', 'dim']]];
 }
 
+// The keys that do something now, for the line at the bottom.
+export function graphHints(data, graphs) {
+  const views = viewsOf(data);
+  if (graphs.files && !graphs.files.length) return [['r', 'rebuild']];
+  return [['j/k', 'move'], ...(views.length > 1 ? [['v', 'view']] : []), ...(views[graphs.view % views.length] === 'imports' ? [['d', 'depth']] : []),
+    ['/', 'filter'], ['e', 'save file'], ['w', 'save all'], ['r', 'rebuild'], ['Tab', 'column']];
+}
+
 export function graphColumns(data, graphs, widths, height) {
   load(data, graphs);
   const { graph, files } = graphs;
@@ -107,42 +133,48 @@ export function graphColumns(data, graphs, widths, height) {
   const { knowledge } = data;
   const views = viewsOf(data);
   const view = views[graphs.view % views.length];
-  const next = views[(graphs.view + 1) % views.length];
   const calls = view === 'calls';
-  const titles = ['FILES', `${{ calls: 'KNOWLEDGE', imports: `IMPORTS  depth ${graphs.depth}`, flows: 'DATA FLOW' }[view]}${next === view ? '' : `  v ${{ calls: 'calls', imports: 'imports', flows: 'data flow' }[next]}`}`, 'DETAILS'];
-  if (!file) return { titles, blocks: [[[['No source files.', 'dim']]], [[['Graphs read JavaScript, TypeScript and Python.', 'dim']]], []] };
+  const list = shownNodes(graphs);
+  const at = list.indexOf(graphs.file);
+  const titles = [{ name: 'FILES', more: at < 0 ? '' : `${at + 1} of ${list.length}` }, { name: 'GRAPH', more: NAMES[view].toLowerCase() }, { name: 'DETAILS' }];
+  if (!file) return { titles, blocks: [[[['No source files.', 'dim']]], wrap('Graphs are drawn from JavaScript, TypeScript and Python files, and this project has none.', widths[1] - 2).map((t) => [[t, 'dim']]), []] };
 
   const flagged = data.flaggedFiles?.() ?? new Map();
   const style = (f) => (flagged.has(f) ? ['▲ ', flagged.get(f)] : ['', 'teal']);
 
-  const top = (graphs.top = inView(graphs.top, graphs.file, graphs.file + 1, height, files.length));
-  const left = files.slice(top, top + height).map((name, n) => {
-    const i = top + n;
+  // Above the files, what their two numbers mean: how many files use this one, and how many it uses.
+  const rows = Math.max(1, height - 1);
+  const top = (graphs.top = at < 0 ? 0 : inView(graphs.top, at, at + 1, rows, list.length));
+  const names = list.slice(top, top + rows).map((i) => {
+    const name = files[i];
     const node = graph.nodes.get(name);
-    const counts = `${String(node.importedBy.length).padStart(2)}←${String(node.imports.length).padEnd(2)}→ `;
-    const room = widths[0] - 11;
-    const shown = name.length > room ? `…${name.slice(-(room - 1))}` : name;
     const target = { node: name };
-    return [[i === graphs.file ? '▌' : ' ', 'teal', target], [counts, 'dim', target], [shown, flagged.get(name) ?? (i === graphs.file ? 'bold' : ''), target]];
+    const on = i === graphs.file;
+    return [[on ? '▌' : ' ', 'teal', target], [`${String(node.importedBy.length).padStart(3)} ${String(node.imports.length).padStart(3)} `, 'dim', target],
+      [`${flagged.has(name) ? '▲' : ' '} ${tail(name, widths[0] - 12)}`, flagged.get(name) ?? (on ? 'bold' : ''), target]];
   });
+  const left = Object.assign([[['  in out   file', 'dim']], ...(names.length ? names : [[[' Nothing matches the filter.', 'dim']]])], { above: top, below: Math.max(0, list.length - top - rows), found: [list.length, files.length] });
 
-  const label = ` ${file} `;
-  const bar = '─'.repeat(Math.min(label.length, widths[1] - 6));
+  const label = ` ${tail(file, widths[1] - 9)} `;
+  const bar = '─'.repeat(width(label));
   const middle = view === 'flows' ? diagram(data.dfd, file, widths[1] - 2) : calls ? symbols(knowledge, file) : [
     [['IMPORTED BY', 'brand']], ...tree(graph, file, 'importedBy', graphs.depth, style), [['      ▼', 'dim']],
     [[`  ╭${bar}╮`, 'brand']], [['  │', 'brand'], [label, flagged.get(file) ?? 'bold'], ['│', 'brand']], [[`  ╰${bar}╯`, 'brand']],
     [['      ▼', 'dim']], [['IMPORTS', 'brand']], ...tree(graph, file, 'imports', graphs.depth, style),
   ];
   // Clamped here because only the layout knows how long the drawing is.
-  graphs.scroll = Math.min(graphs.scroll, Math.max(0, middle.length - height));
+  const room = Math.max(1, height - 2);
+  graphs.scroll = Math.min(graphs.scroll, Math.max(0, middle.length - room));
+  const drawn = part(middle, graphs.scroll, room);
+  // The ways to look at the files, which stay on the screen.
+  const switches = [...views.flatMap((name, i) => [[` ${NAMES[name]} `, name === view ? 'bar' : 'pill', { view: i }], [' ', '']]), ...(view === 'imports' ? [[' ', ''], ...button('d', `depth ${graphs.depth}`)] : [])];
 
   const w = widths[2] - 2;
   const node = graph.nodes.get(file);
   const para = (text, color = '') => wrap(text, w).map((t) => [[t, color]]);
   const right = [
-    ...(graphs.note ? [...para(graphs.note, 'green'), []] : []),
     ...para(file, 'bold'),
-    ...para(`imported by ${node.importedBy.length} · imports ${node.imports.length}`, 'dim'), [],
+    ...para(`in ${node.importedBy.length}: files that import it`, 'dim'), ...para(`out ${node.imports.length}: files it imports`, 'dim'), [],
     [['PACKAGES', 'brand']], ...para(node.external.join(', ') || 'none', 'blue'), [],
     [[`CYCLES (${graph.cycles.length})`, graph.cycles.length ? 'high' : 'brand']],
     ...(graph.cycles.length ? graph.cycles.slice(0, 5).flatMap((c) => para(`↺ ${c.join(' ⇄ ')}`, c.includes(file) ? 'critical' : 'amber')) : para('none', 'green')),
@@ -151,8 +183,8 @@ export function graphColumns(data, graphs, widths, height) {
       [['MOST CALLED', 'brand']],
       ...[...knowledge.symbols.values()].filter((s) => s.calledBy.length).sort((a, b) => b.calledBy.length - a.calledBy.length).slice(0, 5)
         .map((s) => [[`${String(s.calledBy.length).padStart(2)}  `, 'dim', { node: s.file }], [s.name, 'teal', { node: s.file }]]),
-      [], ...para(`Graphify: ${knowledge.symbols.size} symbols, ${knowledge.calls} calls. Calls are matched by name, so some can be wrong.`, 'dim'),
+      [], ...para(`Graphify: ${counted(knowledge.symbols.size, 'symbol')}, ${counted(knowledge.calls, 'call')}. Calls are matched by name, so some can be wrong.`, 'dim'),
     ] : para(data.knowledgeNote || `For a knowledge graph, install Graphify (${INSTALL}) and run /scan.`, 'dim')),
   ];
-  return { titles, blocks: [left, middle.slice(graphs.scroll), right] };
+  return { titles, blocks: [left, Object.assign([switches, [], ...drawn], { above: drawn.above, below: drawn.below }), part(right, 0, height)] };
 }

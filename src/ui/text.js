@@ -6,25 +6,35 @@ export function clean(s) {
   return String(s ?? '').replace(/\t/g, '  ').replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2066-\u2069]/g, '�');
 }
 
+// A few signs, such as ⚡ and ✅, take two cells although those around them take one.
+const SIGNS = new Set(Array.from({ length: 0x2b56 - 0x231a }, (_, i) => i + 0x231a).filter((c) => /\p{Emoji_Presentation}/u.test(String.fromCodePoint(c))));
+
 function charWidth(ch) {
   const c = ch.codePointAt(0);
-  if ((c >= 0x300 && c <= 0x36f) || (c >= 0xfe00 && c <= 0xfe0f)) return 0;
+  if (c < 0x300) return 1;
+  if (c <= 0x36f || (c >= 0xfe00 && c <= 0xfe0f)) return 0;
   const wide = (c >= 0x1100 && c <= 0x115f) || (c >= 0x2e80 && c <= 0xa4cf) || (c >= 0xac00 && c <= 0xd7a3)
     || (c >= 0xf900 && c <= 0xfaff) || (c >= 0xfe30 && c <= 0xfe6f) || (c >= 0xff00 && c <= 0xff60)
-    || (c >= 0x1f300 && c <= 0x1faff) || (c >= 0x20000 && c <= 0x3fffd);
+    || (c >= 0x1f300 && c <= 0x1faff) || (c >= 0x20000 && c <= 0x3fffd) || SIGNS.has(c);
   return wide ? 2 : 1;
 }
 
 export const width = (s) => [...s].reduce((n, ch) => n + charWidth(ch), 0);
+// The cells that a line of spans takes.
+export const size = (spans) => spans.reduce((n, [text]) => n + width(text), 0);
 
-function cut(s, max) {
-  if (width(s) <= max) return s;
-  let out = '';
+// The start of a text in at most `max` cells, with "…" if some of it is left out.
+export function cut(s, max) {
+  let used = 0;
+  let at = 0;
+  let kept = 0; // where the text ends if "…" has to follow it
   for (const ch of s) {
-    if (width(out + ch) > max - 1) break;
-    out += ch;
+    used += charWidth(ch);
+    if (used > max) return max > 0 ? `${s.slice(0, kept)}…` : '';
+    at += ch.length;
+    if (used < max) kept = at;
   }
-  return max > 0 ? out + '…' : '';
+  return s;
 }
 
 // Clean, clip and pad a list of spans to exactly `w` cells.
@@ -43,8 +53,23 @@ export function fit(spans, w) {
 
 // Left and right aligned parts on one line.
 export function spread(left, right, w) {
-  const rw = right.reduce((n, [t]) => n + width(clean(t)), 0);
+  const rw = size(right.map(([t]) => [clean(t)]));
   return fit([...fit(left, Math.max(0, w - rw)), ...right], w);
+}
+
+// The cells from `from` up to `to` of a line of spans. Half of a wide character is a space.
+export function crop(spans, from, to) {
+  let at = 0;
+  return spans.flatMap(([text, style, target]) => {
+    let part = '';
+    for (const ch of text) {
+      const n = charWidth(ch);
+      if (at >= from && at + n <= to) part += ch;
+      else if (at < to && at + n > from) part += ' ';
+      at += n;
+    }
+    return part ? [[part, style, target]] : [];
+  });
 }
 
 // Where a list starts: where it was, moved only as far as it takes to show lines `from` to `to`.

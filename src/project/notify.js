@@ -11,6 +11,7 @@ import path from 'node:path';
 import { openScreenData } from './screen.js';
 import { configDir } from './settings.js';
 import { allFindings } from '../eval/eval.js';
+import { counted } from '../shared/words.js';
 
 // `minutes claude` writes the channel's port and token here; fall back to them so
 // a manual `minutes notify` from another terminal reaches the same session.
@@ -92,7 +93,7 @@ function formatFindings(findings, { dir, limit }) {
     return `${i + 1}. [${sev}] ${where} — ${title}${why}${fix}`;
   });
   const more = findings.length > shown.length ? `\n\n…and ${findings.length - shown.length} more in .harness/artifacts.` : '';
-  return `minutes found ${findings.length} security finding(s) in ${dir}. ` +
+  return `minutes found ${counted(findings.length, 'security finding')} in ${dir}. ` +
     `Fix the code, highest severity first:\n\n${lines.join('\n')}${more}`;
 }
 
@@ -114,5 +115,5 @@ export async function notify({ dir = '.', url, token, limit = 20 } = {}) {
     severity: String(findings[0].severity ?? 'unknown').toLowerCase(),
   };
   await post(t.url, t.token, content, meta);
-  return { sent: findings.length, text: `Sent ${findings.length} finding(s) to Claude Code at ${t.url}.` };
+  return { sent: findings.length, text: `Sent ${counted(findings.length, 'finding')} to Claude Code at ${t.url}.` };
 }

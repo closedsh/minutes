@@ -12,6 +12,7 @@
 //     vulnerable (and, optionally, lines known to be safe). Matched by file + line.
 import fs from 'node:fs';
 import path from 'node:path';
+import { counted } from '../shared/words.js';
 
 const clean = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
 const startOf = (f) => f.startLine ?? f.line ?? 1;
@@ -86,7 +87,7 @@ const pct = (x) => (x == null ? 'n/a' : `${Math.round(x * 100)}%`);
 
 // A short human report of a score.
 export function scoreReport(s, { title = 'Eval', verbose = false } = {}) {
-  const head = `**${title}**: ${s.labels} label(s) — recall ${pct(s.recall)} (${s.tp}/${s.tp + s.fn} real issues found), precision ${pct(s.precision)}, F1 ${pct(s.f1)}, false-positive rate ${pct(s.fpRate)} (${s.fp}/${s.fp + s.tn} safe places flagged). ${s.extra} unlabelled finding(s).`;
+  const head = `**${title}**: ${counted(s.labels, 'label')} — recall ${pct(s.recall)} (${s.tp}/${s.tp + s.fn} real issues found), precision ${pct(s.precision)}, F1 ${pct(s.f1)}, false-positive rate ${pct(s.fpRate)} (${s.fp}/${s.fp + s.tn} safe places flagged). ${counted(s.extra, 'unlabelled finding')}.`;
   if (!verbose || !s.rows) return head;
   const misses = s.rows.filter((r) => r.kind === 'FN').map((r) => `  - MISS ${r.label.file}: ${r.label.title || r.label.code || r.label.line}`);
   const fps = s.rows.filter((r) => r.kind === 'FP').map((r) => `  - FALSE POSITIVE ${r.label.file}: ${r.label.title || r.label.code || r.label.line}`);

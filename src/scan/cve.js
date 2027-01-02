@@ -4,6 +4,7 @@
 //
 // minutes is built to run locally, so the network may be absent. Every call degrades gracefully: if
 // OSV cannot be reached, we say so rather than throw, and nothing else in the app depends on it.
+import { counted } from '../shared/words.js';
 
 const OSV = 'https://api.osv.dev';
 
@@ -443,7 +444,7 @@ export function auditReport({ findings, audited, error, lockfiles }) {
   const counts = findings.reduce((n, f) => { f.vulns.forEach((v) => (n[v.severity] = (n[v.severity] ?? 0) + 1)); return n; }, {});
   const order = ['critical', 'high', 'medium', 'low', 'unknown'];
   const tally = order.filter((s) => counts[s]).map((s) => `${counts[s]} ${s}`).join(', ') || 'none';
-  const head = `**Dependency CVE check** (OSV): read ${audited} package(s) from ${where}. ${findings.length} package(s) with advisories — ${tally}.`;
+  const head = `**Dependency CVE check** (OSV): read ${counted(audited, 'package')} from ${where}. ${counted(findings.length, 'package')} with advisories — ${tally}.`;
   if (!findings.length) return `${head}\n\nNo known CVEs in the pinned versions. Advisories cover only what is published, so this is not proof the dependencies are safe.`;
   // Packages with exploit intelligence go first, so "fix these now" is not buried under low-risk noise.
   const urgent = findings.map((f) => [f, actNow(f)]).filter(([, why]) => why);
@@ -454,7 +455,7 @@ export function auditReport({ findings, audited, error, lockfiles }) {
     const vulns = f.vulns.map((v) => `  - ${badge(v.severity)}\`${v.id}\`${aliasNote(v)}${intelNote(v)}: ${v.summary.replace(/\s+/g, ' ').slice(0, 160)} — ${fixNote(v)}`);
     return [`- \`${f.name}@${f.version}\` (${f.ecosystem})`, ...vulns].join('\n');
   });
-  return [head, ...act, '', ...lines, ...(findings.length > 40 ? [`\n…and ${findings.length - 40} more package(s).`] : []),
+  return [head, ...act, '', ...lines, ...(findings.length > 40 ? [`\n…and ${counted(findings.length - 40, 'more package')}.`] : []),
     '\n⚠ KEV = in CISA\u2019s actively-exploited catalog. EPSS = chance of exploitation in the next 30 days. PoC = a public exploit is linked.',
     'OSV reports published advisories only; a clean result is not proof of safety. Upgrade to the fixed version where one is listed.'].join('\n');
 }
@@ -474,7 +475,7 @@ export function lookupReport(result, query) {
   const { name, vulns } = result;
   if (!vulns.length) return `**CVE lookup** (${name}): OSV lists no advisories for this package. Check the spelling and ecosystem, or give a version to audit with /cve.`;
   const lines = vulns.slice(0, 20).map((v) => `- ${badge(v.severity)}\`${v.id}\`${aliasNote(v)}${intelNote(v)}: ${v.summary.replace(/\s+/g, ' ').slice(0, 160)} — ${fixNote(v)}`);
-  return [`**CVE lookup** (${name}): ${vulns.length} advisory(ies) across all versions. Give a version to see which apply: \`/cve\` audits the pinned versions in your lock files.`, '', ...lines,
+  return [`**CVE lookup** (${name}): ${counted(vulns.length, 'advisory', 'advisories')} across all versions. Give a version to see which apply: \`/cve\` audits the pinned versions in your lock files.`, '', ...lines,
     ...(vulns.length > 20 ? [`\n…and ${vulns.length - 20} more.`] : [])].join('\n');
 }
 
