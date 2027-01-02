@@ -63,6 +63,7 @@ export function runTui(data, { mcp, onChange = () => {}, onCodeChange = () => {}
   let stopDatabase = () => {};
   // Drawing is grouped: straight away if the screen has been still, otherwise once after a short wait.
   const FRAME = 30;
+  const exact = stdout.getColorDepth?.() === 24; // can show any colour
   let shown = null; // the lines on the screen; null draws all of them
   let drawnAt = 0;
   let due = null;
@@ -73,7 +74,7 @@ export function runTui(data, { mcp, onChange = () => {}, onCodeChange = () => {}
     due = null;
     if (closed) return;
     drawnAt = Date.now();
-    const lines = render(state, stdout.columns, stdout.rows, { color: state.settings.color && !process.env.NO_COLOR });
+    const lines = render(state, stdout.columns, stdout.rows, { color: state.settings.color && !process.env.NO_COLOR, exact });
     stdout.write(redraw(lines, stdout.rows, lines.length <= stdout.rows ? shown : null));
     shown = lines;
   };

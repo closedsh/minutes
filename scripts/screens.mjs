@@ -162,4 +162,4 @@ const screens = {
   '24-first-ticket': start(TICKETS),
   '20-mcp-servers': start(PREFS, { pref: { section: 1, row: 0, form: null, confirm: null, note: null, status: { files: { ok: true, text: '✓ 3 tools: read_file, list_directory, search_files' } } }, integrations: { servers: [{ name: 'files', what: 'npx -y @modelcontextprotocol/server-filesystem ./docs' }, { name: 'tickets', what: 'https://mcp.example.com/mcp' }], skills: [{ name: 'pci-check', description: 'Check how card data is handled.' }] } }),
 };
-process.stdout.write(JSON.stringify({ cols: COLS, rows: ROWS, screens: Object.fromEntries(Object.entries(screens).map(([name, state]) => [name, render(state, COLS, ROWS, { color: true })])) }));
+process.stdout.write(JSON.stringify({ cols: COLS, rows: ROWS, screens: Object.fromEntries(Object.entries(screens).map(([name, state]) => [name, render(state, COLS, ROWS, { color: true, exact: true })])) }));

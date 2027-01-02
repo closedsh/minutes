@@ -358,10 +358,11 @@ export function chatLines(chat, w, h, { model, tick = 0, progress, place = '', d
   // How far the work is, in the lines that the input and the last of what was said leave for it.
   const panel = (p, most, taken) => (p ? progressLines(p, w, tick, Math.max(1, Math.min(h - 6 - taken, Math.max(6, most)))) : []);
   const scan = panel(progress, h - 8, 0);
+  const menu = suggestionLines(chat, inner, h - 5);
   const box = [
     ...scan,
     ...panel(hunting, h - (progress ? 20 : 8), scan.length),
-    ...suggestionLines(chat, inner, h - 5),
+    ...menu,
     status,
     upper,
     fit([['❯ ', 'brand'], [tail(chat.input, w - 4), ''], [' ', 'cursor'], [chat.input ? '' : ' ask about the code, or /help', 'dim']], w),
@@ -385,17 +386,21 @@ export function chatLines(chat, w, h, { model, tick = 0, progress, place = '', d
   // Until the first question or scan, the space above the notes holds the logo and what you could begin with. On
   // a short screen only the first of those is left, just above the input.
   const landing = !progress && !hunting && !chat.log.some((entry) => entry.kind !== 'note');
-  const starters = landing && data && !chat.input ? startersFor(data) : [];
+  const starters = landing && data ? startersFor(data) : [];
   chat.offer = starters[0]?.[0];
   const offered = starters.map(starterLine);
   const long = Math.max(0, ...offered.map(size));
   const block = offered.length && long <= inner ? offered.map((spans) => [[' '.repeat(Math.floor((inner - long) / 2)), ''], ...spans]) : null;
+  const logo = (rows) => (landing ? logoLines(inner, rows) : null);
   const free = room - lines.length;
-  const logo = (rows) => (landing && inner >= 30 ? logoLines(inner, rows) : null);
-  const both = block && logo(free - block.length - 2);
-  const page = both ? [...both, [], [], ...block] : logo(free) ?? (block && free > block.length ? block : null);
+  const rest = free + menu.length; // the same before you typed anything
+  const both = block && logo(rest - block.length - 2);
+  const first = both ? [...both, [], [], ...block] : logo(rest) ?? (block && rest > block.length ? block : null);
+  // As you type, what is offered goes away. The logo stays where it is, or gives way to the list of commands.
+  const kept = both ?? logo(rest);
+  const page = !chat.input ? first : kept?.length <= free ? kept : logo(free);
   if (!page) return [...visible, ...box];
-  if (offered.length && !status.length && page !== block && !both) status.push([' ', ''], ...offered[0]);
-  const top = Math.floor((free - page.length) / 2);
+  if (offered.length && !chat.input && !status.length && page !== block && !both) status.push([' ', ''], ...offered[0]);
+  const top = Math.min(free - page.length, Math.floor((rest - first.length) / 2));
   return [...Array(top).fill([]), ...page, ...Array(free - page.length - top).fill([]), ...lines, ...box];
 }

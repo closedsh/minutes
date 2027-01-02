@@ -491,14 +491,14 @@ export function redraw(lines, rows, before) {
   return body && `\x1b[?2026h${body}\x1b[?2026l`;
 }
 
-export function render(state, cols, rowCount, { color = false } = {}) {
+export function render(state, cols, rowCount, { color = false, exact = false } = {}) {
   if (cols < MIN_COLS || rowCount < MIN_ROWS) return [`Too small: need ${MIN_COLS}x${MIN_ROWS}. q quits.`.slice(0, cols)];
   const lines = frame(state, cols, rowCount);
   if (state.selection) {
     for (const { y, first, last } of rangesOf(plain(lines), state.selection.from, state.selection.to)) lines[y - 1] = mark(lines[y - 1], first, last);
   }
   // A selection is shown even with colours off.
-  return lines.map((line) => (color || !state.selection ? paint(line, color, state.settings) : line.map(([t, style]) => (style === 'selected' ? paint([[t, style]]) : t)).join('')));
+  return lines.map((line) => (color || !state.selection ? paint(line, color, state.settings, exact) : line.map((span) => paint([span], span[1] === 'selected')).join('')));
 }
 
 const plain = (lines) => lines.map((line) => line.map(([t]) => t).join(''));

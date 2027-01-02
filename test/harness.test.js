@@ -46,6 +46,8 @@ import { judge } from '../src/scan/alerts.js';
 import { createModelChat, withoutMarkers, written, generate, metered } from '../src/model/model.js';
 import { runTool } from '../src/model/tools.js';
 import { inView, paint, width, size, crop } from '../src/ui/text.js';
+import { logoLines, TICKET, SHIELD, CHART, LOCK, PAGE } from '../src/ui/logo.js';
+import { fold, INKS } from '../src/ui/pixels.js';
 import { sizesByName, sizesByTab, dividerAt, dragDivider, sizeKey, columnsOf, redraw, render, update, TABS, initialState, click, frame, selectedText, fixTarget, CHAT, TICKETS, CODE, THREATS } from '../src/ui/view.js';
 import { createMouse } from '../src/ui/mouse.js';
 import { redact } from '../src/shared/redact.js';
@@ -615,14 +617,92 @@ test('with a URL the model is that proxy, the key goes only there, and answers a
 test('the opening screen shows the clock until you start, and drops it when there is no room', () => {
   const state = initialState(demo);
   state.chat.log.push({ kind: 'note', text: 'Type /scan to scan this folder.' });
-  for (const [w, h] of [[40, 14], [80, 24], [140, 40]]) {
+  for (const [w, h] of [[40, 14], [80, 24], [140, 40], [155, 84]]) {
     const out = render(state, w, h);
     for (const line of out) assert.equal(cells(line), w);
-    assert.equal(out.join('\n').includes('minutes_'), h >= 24);
+    assert.equal(out.join('\n').includes('minutes_'), h >= 24); // the name is text, also under the largest clock
   }
   assert.match(render(state, 100, 30).join('\n'), /▄[\s\S]*minutes_[\s\S]*Type \/scan/);
   state.chat.log.push({ kind: 'user', text: 'hello' });
   assert.ok(!render(state, 100, 30).join('\n').includes('minutes_'));
+});
+
+test('the clock keeps its place while you type', () => {
+  const clock = (input, w, h) => {
+    const state = initialState(demo);
+    state.chat.log.push({ kind: 'note', text: 'Type /scan to scan this folder.' });
+    state.chat.input = input;
+    const out = render(state, w, h);
+    assert.equal(out.length, h);
+    const rows = out.flatMap((line, y) => (/[▀▄]/.test(line) ? [y] : []));
+    return { rows, text: out.slice(0, rows.at(-1) + 1).join('\n'), page: out.join('\n') };
+  };
+  for (let h = 14; h <= 90; h++) for (const w of [60, 120]) {
+    const [still, typing, menu] = ['', 'a', '/'].map((input) => clock(input, w, h));
+    assert.deepEqual(typing.rows, still.rows, `${w}x${h}`);
+    assert.equal(typing.text, still.text);
+    assert.ok(!typing.page.includes('What should I fix first'));
+    // The list of commands opens below it. Only where there is no room left does the clock give way.
+    assert.ok(menu.rows.length <= still.rows.length && (menu.rows[0] ?? 0) <= (still.rows[0] ?? 0), `${w}x${h}`);
+    if (h >= 64) assert.deepEqual(menu.rows, still.rows);
+  }
+});
+
+test('the clock is the largest that fits, in height and in width', () => {
+  const tall = (w, h) => logoLines(w, h)?.length ?? 0;
+  const sizes = new Set();
+  for (let w = 10; w <= 60; w++) for (let h = 1; h <= 40; h++) {
+    const page = logoLines(w, h);
+    sizes.add(tall(w, h));
+    assert.ok(tall(w, h) <= h && Math.max(0, ...(page ?? []).map(size)) <= w, `${w}x${h}`);
+    assert.ok(tall(w, h) >= tall(w - 1, h) && tall(w, h) >= tall(w, h - 1), `more room, smaller clock: ${w}x${h}`);
+  }
+  assert.deepEqual([...sizes].sort((a, b) => a - b), [0, 8, 9, 11, 17, 25]);
+  assert.equal(tall(45, 27), 25);
+  assert.equal(tall(45, 26), 17); // two lines stay free, so that it does not touch what is above it
+  assert.equal(tall(44, 27), 17); // the large one is 45 wide
+  assert.equal(tall(27, 30), 0);
+});
+
+test('a drawing has whole rows and known colours only', () => {
+  const clocks = [27, 19, 13, 9].map((h) => logoLines(45, h).filter((line) => line.some(([, style]) => style.startsWith('px '))));
+  for (const art of [TICKET.big, TICKET.small, SHIELD.big, CHART.big, LOCK.big, PAGE.big]) {
+    assert.equal(new Set(art.map(size)).size, 1);
+    clocks.push(art);
+  }
+  for (const [text, style] of clocks.flat(2)) {
+    if (!style.startsWith('px ')) continue;
+    assert.match(text, /^(▀+|▄+|█+|_)$/); // the line after the small name has the same orange
+    assert.equal(style.length, 5);
+    for (const ink of style.slice(3)) assert.ok(ink === '.' || INKS[ink], `no colour "${ink}"`);
+  }
+});
+
+test('a drawing is painted exactly, with the nearest of 256 colours, or as a shape', () => {
+  const [line] = fold(['.oko', 'ook.']);
+  assert.deepEqual(line, [['▄', 'px .o'], ['█', 'px oo'], ['█', 'px kk'], ['▀', 'px o.']]);
+  assert.equal(paint(line, true, {}, true), '\x1b[38;2;255;138;28m▄\x1b[0m\x1b[38;2;255;138;28;48;2;255;138;28m█\x1b[0m\x1b[38;2;51;25;12;48;2;51;25;12m█\x1b[0m\x1b[38;2;255;138;28m▀\x1b[0m');
+  assert.equal(paint(line, true, {}), '\x1b[38;5;208m▄\x1b[0m\x1b[38;5;208;48;5;208m█\x1b[0m\x1b[38;5;234;48;5;234m█\x1b[0m\x1b[38;5;208m▀\x1b[0m');
+  assert.equal(paint(line, false), '▄█ ▀'); // the eye stays open
+  // Two colours in one cell: the upper is in front, the lower behind. Without colours only what is not a hole is left.
+  const [mixed] = fold(['ok.', 'ko.']);
+  assert.equal(paint(mixed, true, {}), '\x1b[38;5;208;48;5;234m▀\x1b[0m\x1b[38;5;234;48;5;208m▀\x1b[0m ');
+  assert.equal(paint(mixed, false), '▀▄ ');
+  // The page passes on what the terminal can show.
+  const orange = (options) => render(initialState(demo), 155, 84, { color: true, ...options }).join('').match(/38;2;255;138;28|38;5;208m[▀▄█]/g).map((code) => code.slice(0, 4));
+  assert.deepEqual([...new Set(orange({ exact: true }))], ['38;2']);
+  assert.deepEqual([...new Set(orange({}))], ['38;5']);
+});
+
+test('with colours off the face still shows, also while you select text', () => {
+  const state = initialState(demo);
+  const before = render(state, 120, 60);
+  assert.ok(before.some((line) => /█ +█+ +█/.test(line)), 'no eyes');
+  assert.ok(!before.join('').includes('\x1b'));
+  state.selection = { from: { x: 5, y: 2 }, to: { x: 20, y: 2 } };
+  const during = render(state, 120, 60);
+  assert.match(during[1], /\x1b\[/);
+  assert.deepEqual(during.toSpliced(1, 1), before.toSpliced(1, 1));
 });
 
 test('the knowledge graph keeps known files only, shows calls and reaches the model', async () => {

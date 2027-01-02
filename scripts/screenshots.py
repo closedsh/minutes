@@ -48,8 +48,7 @@ def cells(line):
             elif p == 7:
                 reverse = True
             elif p in (38, 48):
-                parts.pop(0)
-                colour = rgb(parts.pop(0))
+                colour = tuple(parts.pop(0) for _ in range(3)) if parts.pop(0) == 2 else rgb(parts.pop(0))
                 fg, bg = (colour, bg) if p == 38 else (fg, colour)
 
 

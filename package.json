@@ -1,6 +1,6 @@
 {
   "name": "@closedsh/minutes-harness",
-  "version": "0.77.0",
+  "version": "0.78.0",
   "description": "Threat model and secure code review harness with a three-column terminal screen",
   "keywords": [
     "security",

@@ -1,4 +1,5 @@
 // A line is a list of spans: [text, style, target?]. `target` makes it clickable. Widths are in terminal cells.
+import { paintPixels } from './pixels.js';
 
 // Repository and model text is untrusted: strip control and direction-override characters
 // so it cannot move the cursor, rewrite the screen or visually reorder code.
@@ -135,7 +136,9 @@ function codesFor({ bold = true, highlight = 'filled', accent = 'teal' } = {}) {
   return themes.get(key);
 }
 
-export function paint(spans, color = true, theme) {
+// `exact` says that the terminal can show any colour. Only the drawings need to know.
+export function paint(spans, color = true, theme, exact = false) {
   const codes = codesFor(theme);
-  return spans.map(([text, style]) => (color && codes[style] && text ? `\x1b[${codes[style]}m${text}\x1b[0m` : text)).join('');
+  return spans.map(([text, style]) => (style?.startsWith('px ') ? paintPixels(text, style, color, exact)
+    : color && codes[style] && text ? `\x1b[${codes[style]}m${text}\x1b[0m` : text)).join('');
 }
